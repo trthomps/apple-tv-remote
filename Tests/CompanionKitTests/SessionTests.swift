@@ -91,7 +91,11 @@ final class SessionTests: XCTestCase {
         remote.stopSiri()
         try await eventually("a second request") { self.tv.snapshot.siriRequests.count == 2 }
         XCTAssertEqual(tv.snapshot.siriRequests.last, [])
+
+        // Leaving in the middle of a request ends it.
+        try await remote.startSiri()
         remote.close()
+        try await eventually("Siri to close") { self.tv.snapshot.siriRequests.count == 3 }
     }
 
     func testSiriThatDoesNotAnswer() async throws {

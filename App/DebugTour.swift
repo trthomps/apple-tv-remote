@@ -94,10 +94,25 @@ struct DebugTour {
         snapshot("13-siri")
         key(1, .keyUp, characters: "s")
         await wait("the request to end") { !model.siri.isListening }
+        // Slipping off the button doesn't end the request, or move the window.
+        let frame = window.frame
+        mouse(.leftMouseDown, siriButton)
+        await pause(0.5)
+        for step in 1...10 { mouse(.leftMouseDragged, NSPoint(x: siriButton.x + CGFloat(step * 8), y: siriButton.y + CGFloat(step * 8))) }
+        await pause(0.4)
+        guard model.siri.isListening, window.frame == frame else { return fail("Siri to keep listening") }
+        // Pressed again while the last request is still ending.
+        mouse(.leftMouseUp, NSPoint(x: siriButton.x + 80, y: siriButton.y + 80))
         mouse(.leftMouseDown, siriButton)
         await pause(0.8)
+        guard model.siri.isListening else { return fail("Siri to listen again") }
         mouse(.leftMouseUp, siriButton)
-        await wait("the second request to end") { !model.siri.isListening && model.siri.notice == nil }
+        await wait("the third request to end") { !model.siri.isActive && model.siri.notice == nil }
+        // Without a microphone the TV isn't bothered, and the next try isn't mistaken for letting go.
+        ToneSource.isSilent = true
+        model.tap(.siri)
+        await wait("the missing microphone to be noticed") { model.siri.notice == .nothingHeard && !model.siri.isActive }
+        ToneSource.isSilent = false
         // Losing the TV in the middle of a request, which can then be made again.
         mouse(.leftMouseDown, siriButton)
         await pause(0.6)
@@ -107,8 +122,10 @@ struct DebugTour {
         await wait("the TV to come back") { model.phase == .connected && model.artwork != nil }
         model.tap(.siri)
         await pause(0.6)
+        guard model.siri.isListening else { return fail("Siri to listen after reconnecting") }
         model.tap(.siri)
-        await wait("the last request to end") { !model.siri.isListening && model.siri.notice == nil }
+        await wait("the last request to end") { !model.siri.isActive && model.siri.notice == nil }
+        await pause(0.3)
         key(49)
         await wait("pause") { model.nowPlaying?.isPlaying == false }
         snapshot("10-paused")
@@ -188,11 +205,14 @@ struct DebugTour {
 
 /// Stands in for the microphone: a tone that lasts as long as the button is held.
 final class ToneSource: VoiceSource, @unchecked Sendable {
+    /// Like a Mac without a microphone.
+    @MainActor static var isSilent = false
     private let queue = DispatchQueue(label: "tone")
     private var timer: DispatchSourceTimer?
     private var output: AsyncStream<VoiceChunk>.Continuation?
 
     func start(_ output: AsyncStream<VoiceChunk>.Continuation) {
+        if MainActor.assumeIsolated({ Self.isSilent }) { return output.finish() }
         queue.sync {
             self.output = output
             let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!

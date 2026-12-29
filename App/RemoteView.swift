@@ -136,7 +136,7 @@ private struct ControlsView: View {
             }
             HStack(spacing: 26) {
                 skip(-10, "gobackward.10", "Back 10 seconds")
-                hold(.siri, "mic.fill", "Hold to talk to Siri", width: 40, height: 40)
+                SiriButton(model: model)
                 skip(10, "goforward.10", "Forward 10 seconds")
             }
         }
@@ -175,9 +175,9 @@ private struct ControlsView: View {
     }
 
     private func hold(_ button: RemoteButton, _ symbol: String, _ label: String,
-                      shape: some Shape = Circle(), width: CGFloat = 60, height: CGFloat = 60) -> some View {
+                      shape: some Shape = Circle(), height: CGFloat = 60) -> some View {
         Button {} label: { Image(systemName: symbol) }
-            .buttonStyle(RoundButton(shape: shape, width: width, height: height) { $0 ? model.press(button) : model.release(button) })
+            .buttonStyle(RoundButton(shape: shape, height: height) { $0 ? model.press(button) : model.release(button) })
             .help(label)
             .accessibilityLabel(label)
             .accessibilityAction { model.tap(button) }
@@ -192,18 +192,36 @@ private struct ControlsView: View {
     }
 }
 
+/// Not a `Button`, which would let go as soon as the pointer slips off it in the middle of a sentence.
+private struct SiriButton: View {
+    let model: RemoteModel
+
+    var body: some View {
+        Image(systemName: "mic.fill")
+            .font(.system(size: 14, weight: .medium))
+            .frame(width: 40, height: 40)
+            .background(.white.opacity(model.siri.isActive ? 0.30 : 0.13), in: .circle)
+            .overlay(HoldSurface { $0 ? model.press(.siri) : model.release(.siri) })
+            .help("Hold to talk to Siri")
+            .accessibilityElement()
+            .accessibilityLabel("Hold to talk to Siri")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.tap(.siri) }
+    }
+}
+
 /// Over the touchpad while talking to Siri, or when that didn't work out.
 private struct SiriOverlay: View {
     let siri: Siri
 
     var body: some View {
         ZStack {
-            if siri.isListening {
+            if siri.isActive {
                 VStack(spacing: 10) {
-                    Image(systemName: "waveform", variableValue: min(0.25 + siri.level * 6, 1))
+                    Image(systemName: "waveform", variableValue: siri.isListening ? min(0.25 + siri.level * 6, 1) : 0)
                         .font(.system(size: 34, weight: .medium))
                         .animation(.easeOut(duration: 0.12), value: siri.level)
-                    Text("Listening…").font(.system(size: 12, weight: .semibold))
+                    Text(siri.isListening ? "Listening…" : "Getting ready…").font(.system(size: 12, weight: .semibold))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black.opacity(0.55))
@@ -302,14 +320,13 @@ private struct NowPlayingCard: View {
 /// Reports press and release separately, so holding a button on screen holds it on the TV.
 private struct RoundButton<S: Shape>: ButtonStyle {
     var shape: S
-    var width: CGFloat = 60
     var height: CGFloat = 60
     var onPress: ((Bool) -> Void)?
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: width / 3, weight: .medium))
-            .frame(width: width, height: height)
+            .font(.system(size: 20, weight: .medium))
+            .frame(width: 60, height: height)
             .background(.white.opacity(configuration.isPressed ? 0.30 : 0.13), in: shape)
             .contentShape(shape)
             .onChange(of: configuration.isPressed) { _, pressed in onPress?(pressed) }

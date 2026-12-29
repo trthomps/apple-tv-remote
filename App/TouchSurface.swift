@@ -145,3 +145,21 @@ final class TouchSurfaceView: NSView {
         model?.tap(vertical ? (distance > 0 ? .up : .down) : (distance > 0 ? .left : .right))
     }
 }
+
+/// Reports when the mouse button goes down on it and when it comes up again, wherever the pointer is by then.
+struct HoldSurface: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> HoldSurfaceView { HoldSurfaceView() }
+    func updateNSView(_ view: HoldSurfaceView, context: Context) { view.onChange = onChange }
+}
+
+final class HoldSurfaceView: NSView {
+    var onChange: ((Bool) -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) { onChange?(true) }
+    override func mouseUp(with event: NSEvent) { onChange?(false) }
+    override func viewWillMove(toWindow window: NSWindow?) { if window == nil { onChange?(false) } }
+}

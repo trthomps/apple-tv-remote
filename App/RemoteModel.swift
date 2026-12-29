@@ -359,23 +359,30 @@ final class RemoteModel {
     // MARK: Controls
 
     func press(_ button: RemoteButton) {
-        guard let connection, held.insert(button).inserted else { return }
+        guard let connection else { return }
+        if button == .siri {
+            noteUse(of: button)
+            return siri.press(connection)
+        }
+        guard held.insert(button).inserted else { return }
         noteUse(of: button)
-        if button == .siri { return siri.press(connection) }
         connection.button(button, down: true)
     }
 
     func release(_ button: RemoteButton) {
-        guard held.remove(button) != nil else { return }
         if button == .siri { return siri.release() }
+        guard held.remove(button) != nil else { return }
         connection?.button(button, down: false)
     }
 
-    func releaseAll() { held.forEach(release) }
+    func releaseAll() {
+        held.forEach(release)
+        siri.release()
+    }
 
     func tap(_ button: RemoteButton) {
         // Without a way to hold it, one activation starts talking and the next ends it.
-        if button == .siri { return held.contains(.siri) ? release(.siri) : press(.siri) }
+        if button == .siri { return siri.isActive ? release(.siri) : press(.siri) }
         noteUse(of: button)
         perform { try await $0.tap(button) }
     }

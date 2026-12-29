@@ -33,7 +33,7 @@ The build signs with the first Developer ID or Apple Development certificate in 
 | Close the remote | Click elsewhere (except during setup), or the menu bar icon | ⌘W |
 
 - What's playing appears under the touchpad: title, show or artist, artwork and position, as far as the app on the TV provides them.
-- Siri answers on the TV. The first time, macOS asks whether TV Remote may use the microphone. It listens only while you hold the button, and what you say goes to the TV, which handles it like anything said into its own remote.
+- Siri answers on the TV. The first time, macOS asks whether TV Remote may use the microphone. Hold the button, and talk once the remote says “Listening…”. It listens only until you let go, and what you say goes to the TV, which handles it like anything said into its own remote.
 - When a text field is focused on the TV, a field appears in the remote and what you type goes straight to the TV. Passwords are hidden as you type.
 - The grid button lists the TV's apps. The power button sleeps and wakes it.
 - **⋯** (or right-clicking the menu bar icon) has Keep Open, Open at Login and Forget.

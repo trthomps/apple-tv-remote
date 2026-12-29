@@ -154,6 +154,7 @@ public final class CompanionSession: @unchecked Sendable {
         if case .hostPort(let host, _)? = connection.currentPath?.remoteEndpoint { host } else { nil }
     }
 
+    /// Whatever was sent before this still arrives.
     public func close() { queue.async { self.shutDown(.closed(nil), notify: false) } }
 
     /// Sends a message and waits for its reply. `activating` keys apply right after the reply is read.
@@ -264,7 +265,14 @@ public final class CompanionSession: @unchecked Sendable {
         guard !closed else { return }
         closed = true
         connection.stateUpdateHandler = nil
-        connection.cancel()
+        if notify || connection.state != .ready {
+            connection.cancel()
+        } else {
+            // Cancelling right away would drop messages that are still on their way out.
+            let connection = connection
+            connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
+            queue.asyncAfter(deadline: .now() + 1) { connection.cancel() }
+        }
         opening?.resume(throwing: error)
         opening = nil
         let pending = waiting.values

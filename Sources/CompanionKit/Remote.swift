@@ -53,6 +53,7 @@ public final class RemoteConnection: @unchecked Sendable {
     /// The wait before trying AirPlay again.
     private var feedPause: Task<Void, Never>?
     private var ended = false
+    private var siriIsOpen = false
     private let onEvent: @Sendable (RemoteEvent) -> Void
 
     private init(session: CompanionSession, onEvent: @escaping @Sendable (RemoteEvent) -> Void) {
@@ -87,6 +88,7 @@ public final class RemoteConnection: @unchecked Sendable {
 
     public func close() {
         stopFeed()
+        if lock.withLock({ siriIsOpen }) { stopSiri() }  // or it would go on waiting for speech
         send("_sessionStop", ["_srvT": "com.apple.tvremoteservices", "_sid": .int(sessionID)])
         session.close()
     }
@@ -175,6 +177,7 @@ public final class RemoteConnection: @unchecked Sendable {
 
     /// Brings up Siri on the TV, listening. Returns once it's ready for `sendVoice`.
     public func startSiri(timeout: TimeInterval = 4) async throws {
+        lock.withLock { siriIsOpen = true }
         _ = try await session.exchange(.encrypted, Self.siri("_siriStart"), timeout: timeout)
     }
 
@@ -194,7 +197,10 @@ public final class RemoteConnection: @unchecked Sendable {
     }
 
     /// The request is complete, so Siri answers it.
-    public func stopSiri() { session.post(Self.siri("_siriStop")) }
+    public func stopSiri() {
+        lock.withLock { siriIsOpen = false }
+        session.post(Self.siri("_siriStop"))
+    }
 
     private static func siri(_ name: String) -> OPACK {
         var message = message(name, type: 2, [:])
