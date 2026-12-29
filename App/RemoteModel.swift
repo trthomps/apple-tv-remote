@@ -52,7 +52,8 @@ final class RemoteModel {
     @ObservationIgnored private var pairing: PairingAttempt?
     @ObservationIgnored private var browser: TVBrowser?
     /// The selected TV is standing in for the preferred one, which hasn't been found yet.
-    @ObservationIgnored private var isStandIn = false
+    /// Until someone uses or chooses it, it stays out of the Mac's Now Playing controls.
+    @ObservationIgnored private var isStandIn = false { didSet { if isStandIn != oldValue { updateMacNowPlaying() } } }
     @ObservationIgnored private var selectedIsMissing = false
     /// Why the last attempt or connection ended.
     @ObservationIgnored private var lastError: Error?
@@ -70,6 +71,8 @@ final class RemoteModel {
     @ObservationIgnored private var taps: Task<Void, Never>?
     @ObservationIgnored private var retries = 0
     @ObservationIgnored private var held: Set<RemoteButton> = []
+    /// What the last Play/Pause should lead to. The TV takes a moment to say so itself.
+    @ObservationIgnored private var expected: (isPlaying: Bool, until: ContinuousClock.Instant)?
     /// Whether the remote is on screen.
     @ObservationIgnored private var visible = false
 
@@ -132,10 +135,10 @@ final class RemoteModel {
 
     func select(_ device: TVDevice, remember: Bool = true, standIn: Bool = false) {
         if remember { Prefs.selectedDevice = device.id }
-        isStandIn = standIn
-        guard device.id != selected?.id else { return }
+        guard device.id != selected?.id else { isStandIn = standIn; return }
         disconnect()
         macNowPlaying.forget()
+        isStandIn = standIn  // only now, or the TV it's switching away from would show up for a moment
         selected = device
         selectedIsMissing = false
         apps = []
@@ -190,7 +193,7 @@ final class RemoteModel {
 
     private func disconnectWhenIdle() {
         idle?.cancel()
-        if showsInNowPlaying { return }
+        if showsInNowPlaying, !isStandIn { return }
         idle = Task {
             try? await Task.sleep(for: .seconds(120))
             if !Task.isCancelled, !visible, phase == .connected || phase == .connecting {
@@ -258,6 +261,7 @@ final class RemoteModel {
         connection = nil
         siri.cancel()
         held = []
+        expected = nil
         setNowPlaying(nil)
         keyboardActive = false
         keyboardSecure = false
@@ -323,7 +327,7 @@ final class RemoteModel {
     }
 
     private func updateMacNowPlaying() {
-        if showsInNowPlaying, isAwake != false, let nowPlaying {
+        if showsInNowPlaying, !isStandIn, isAwake != false, let nowPlaying {
             macNowPlaying.show(nowPlaying, artwork: artwork, from: selected?.name)
         } else {
             macNowPlaying.clear()
@@ -403,6 +407,7 @@ final class RemoteModel {
         }
         guard held.insert(button).inserted else { return }
         noteUse()
+        if button == .playPause { expectToggle() }
         connection.button(button, down: true)
     }
 
@@ -421,6 +426,7 @@ final class RemoteModel {
         // Without a way to hold it, one activation starts talking and the next ends it.
         if button == .siri { return siri.isActive ? release(.siri) : press(.siri) }
         noteUse()
+        if button == .playPause { expectToggle() }
         perform { try await $0.tap(button) }
     }
 
@@ -437,10 +443,20 @@ final class RemoteModel {
     /// From the Mac's Now Playing controls or its media keys. The TV only knows a button that does both.
     func perform(_ command: MacNowPlaying.Command) {
         switch command {
-        case .play where nowPlaying?.isPlaying == true, .pause where nowPlaying?.isPlaying == false: break
+        case .play where isPlaying == true, .pause where isPlaying == false: break
         case .play, .pause, .toggle: tap(.playPause)
         case .skip(let seconds): skip(seconds)
         }
+    }
+
+    /// Whether something plays, or will once the TV has reacted to the last Play/Pause.
+    private var isPlaying: Bool? {
+        if let expected, ContinuousClock.now < expected.until { expected.isPlaying } else { nowPlaying?.isPlaying }
+    }
+
+    private func expectToggle() {
+        guard connection != nil, let isPlaying else { return }
+        expected = (!isPlaying, .now + .seconds(2))
     }
 
     func launch(_ app: TVApp) { perform { try await $0.launch(app) } }
@@ -471,6 +487,7 @@ final class RemoteModel {
         while true {
             // Never acts on a TV that's only standing in for the one last used.
             if let connection, !isStandIn {
+                expectToggle()
                 try await connection.tap(.playPause)
                 if !visible { disconnectWhenIdle() }
                 return

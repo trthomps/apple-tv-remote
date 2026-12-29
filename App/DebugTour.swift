@@ -173,6 +173,12 @@ struct DebugTour {
         guard center.nowPlayingInfo == nil else { return fail("nothing in the Mac's controls unless it's turned on") }
         model.showsInNowPlaying = true
         guard shows(.playing), center.nowPlayingInfo?[MPMediaItemPropertyArtwork] != nil else { return fail("the song in the Mac's controls") }
+        // A TV that's only standing in for the preferred one mustn't get the media keys.
+        guard let tv = model.selected else { return fail("a TV") }
+        model.select(tv, remember: false, standIn: true)
+        guard !model.macNowPlaying.isShowing else { return fail("a stand-in to stay out of the Mac's controls") }
+        model.select(tv)
+        guard shows(.playing) else { return fail("the song from a TV that was chosen") }
         // Closed while the open remote was about to try again.
         tellTV("!drop")
         await wait("another lost connection") { model.phase == .connecting }
@@ -183,11 +189,17 @@ struct DebugTour {
         await wait("a connection without the remote") { model.phase == .connected && shows(.playing) }
         model.perform(.play)  // it's playing already
         model.perform(.pause)
+        model.perform(.pause)  // pressed again before the TV answered
+        await pause(0.7)
         await wait("a pause from the Mac's controls") { shows(.paused) }
         model.perform(.skip(10))
         await pause(0.2)
         model.perform(.play)
         await wait("playing from the Mac's controls") { shows(.playing) }
+        model.perform(.pause)
+        model.perform(.play)  // changed their mind before the TV answered
+        await pause(0.7)
+        guard shows(.playing) else { return fail("playing after a quick pause and play") }
         model.remoteShown()
         model.showsInNowPlaying = false
         guard center.nowPlayingInfo == nil, !model.macNowPlaying.isShowing else { return fail("the Mac's controls to be let go") }
