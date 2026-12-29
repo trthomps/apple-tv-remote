@@ -38,6 +38,10 @@ trap 'kill $SERVER 2>/dev/null; rm -f "$DIR/key"; forget' EXIT
 forget
 if [[ "${1:-}" == "--tour" ]]; then
   defaults write $DOMAIN SUHasLaunchedBefore -bool true  # it asks for permission the second time it's opened
+  # Once with permission to check, to see that an update stays quiet when macOS started the app.
+  defaults write $DOMAIN SUEnableAutomaticChecks -bool true
+  TVREMOTE_DEBUG_UPDATE="$DIR" "$APP/Contents/MacOS/TVRemote" 2> "$DIR/app.err" || { echo "FAILED: the quiet start"; exit 1; }
+  defaults delete $DOMAIN SUEnableAutomaticChecks; defaults delete $DOMAIN SULastCheckTime
   STATUS=0; TVREMOTE_DEBUG_UPDATE="$DIR" "$APP/Contents/MacOS/TVRemote" 2> "$DIR/app.err" || STATUS=$?
   for _ in {1..20}; do pgrep -f "$APP/Contents/MacOS/TVRemote" > /dev/null && break; sleep 0.5; done
   RELAUNCHED="$(pgrep -f "$APP/Contents/MacOS/TVRemote" || true)"

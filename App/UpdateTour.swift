@@ -7,12 +7,25 @@ struct UpdateTour {
     let model: RemoteModel
     let updater: Updater
     let remote: NSWindow
+    let open: () -> Void
     let menu: () -> NSMenu
     let folder: URL
 
-    /// Ends with Sparkle quitting the app to replace it.
+    /// The app starts as if the Play/Pause control had started it, so nothing may open by itself.
+    /// Without permission to check, this ends with Sparkle quitting the app to replace it.
     func run() async {
         setvbuf(stdout, nil, _IOLBF, 0)
+        if updater.checksAutomatically {
+            await wait("the quiet notice after a quiet start") { model.waitingUpdate == "99" }
+            await pause(1)
+            guard sparkleWindows.isEmpty, !remote.isVisible, !NSApp.isActive else { return fail("a quiet start with an update") }
+            print("UPDATE: a quiet start showed no window")
+            exit(0)
+        }
+        await pause(2)
+        guard sparkleWindows.isEmpty, !remote.isVisible, !NSApp.isActive else { return fail("a quiet start without permission") }
+        guard menu().item(withTitle: "Check for Updates…")?.action != nil else { return fail("the menu item to work before the remote is opened") }
+        open()
         await click("Check Automatically", picture: "1-permission")
         await click("Remind Me Later", picture: "2-first-notice")
         // Sparkle doesn't hold back an update shortly after another window of its own.

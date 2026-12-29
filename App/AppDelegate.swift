@@ -42,7 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         panel.openMenu = { [weak self] in self?.popUpMenu() }
 
-        _ = updater  // starts it
+        panel.opened = { [weak self] in self?.updater?.start() }
+        if Debug.updateFolder != nil { suppressLaunchPanel = true }  // as when the Play/Pause control starts the app
 
         IntentBridge.playPause = { [weak self] in
             self?.suppressLaunchPanel = true
@@ -53,12 +54,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Wait a moment: a launch caused by the Play/Pause control shouldn't open anything.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self else { return }
-            if !self.suppressLaunchPanel { self.showPanel() }
+            if self.suppressLaunchPanel { self.updater?.startQuietly() } else { self.showPanel() }
             if let folder = Debug.tourFolder {
                 Task { await DebugTour(model: self.model, window: self.panel.window, folder: folder).run() }
             }
             if let folder = Debug.updateFolder, let updater = self.updater {
-                Task { await UpdateTour(model: self.model, updater: updater, remote: self.panel.window, menu: { self.optionsMenu() }, folder: folder).run() }
+                Task { await UpdateTour(model: self.model, updater: updater, remote: self.panel.window, open: { self.showPanel() }, menu: { self.optionsMenu() }, folder: folder).run() }
             }
         }
     }

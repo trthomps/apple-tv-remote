@@ -22,7 +22,8 @@ packages:
     path: .
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    exactVersion: 2.11.1
+    # 2.11.1. A commit, because a tag can be moved, and this ends up in signed releases.
+    revision: 7653e0fd5fedeac1951de8059ca891396f8b808c
 
 targets:
   TVRemote:

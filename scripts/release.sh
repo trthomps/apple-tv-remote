@@ -22,9 +22,10 @@ if [[ "${1:-}" != "--prepare" ]]; then
 fi
 if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then fail "v$VERSION is already out; raise MARKETING_VERSION in project.yml"; fi
 # Updates go by the build number, not by the version that people see.
-STATUS="$(curl -sL -o build/published.xml -w '%{http_code}' "$REPO/releases/latest/download/appcast.xml")"
+mkdir -p build
+STATUS="$(curl -sSL -o build/published.xml -w '%{http_code}' "$REPO/releases/latest/download/appcast.xml")" || fail "couldn't read the published feed"
 case "$STATUS" in
-  200) LAST="$(grep -oE '<sparkle:version>[0-9]+' build/published.xml | grep -oE '[0-9]+' | sort -n | tail -1)"
+  200) LAST="$(grep -oE '<sparkle:version>[0-9]+' build/published.xml | grep -oE '[0-9]+' | sort -n | tail -1)" || fail "there's no version in the published feed; see build/published.xml"
        (( BUILD > LAST )) || fail "raise CURRENT_PROJECT_VERSION in project.yml above $LAST" ;;
   404) ;;  # no release with a feed yet
   *) fail "couldn't read the published feed (HTTP $STATUS)" ;;

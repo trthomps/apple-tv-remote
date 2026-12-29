@@ -18,6 +18,7 @@ final class RemotePanel: NSObject, NSWindowDelegate {
     /// Which TV button each key that's down is holding.
     private var pressedKeys: [UInt16: RemoteButton] = [:]
     var openMenu: () -> Void = {}
+    var opened: () -> Void = {}
 
     var window: NSWindow { panel }
 
@@ -72,6 +73,7 @@ final class RemotePanel: NSObject, NSWindowDelegate {
             model.remoteShown()
         }
         panel.makeKeyAndOrderFront(nil)
+        opened()
     }
 
     private func place(under anchor: NSRect?) {
