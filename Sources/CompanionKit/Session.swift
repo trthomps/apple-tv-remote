@@ -149,6 +149,11 @@ public final class CompanionSession: @unchecked Sendable {
         if closed { throw CompanionError.closed(nil) }
     }
 
+    /// Where the TV is, once connected.
+    var remoteHost: NWEndpoint.Host? {
+        if case .hostPort(let host, _)? = connection.currentPath?.remoteEndpoint { host } else { nil }
+    }
+
     public func close() { queue.async { self.shutDown(.closed(nil), notify: false) } }
 
     /// Sends a message and waits for its reply. `activating` keys apply right after the reply is read.

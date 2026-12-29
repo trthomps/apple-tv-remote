@@ -12,19 +12,21 @@ public final class FakeAppleTV: @unchecked Sendable {
 
     public let pin: String
     public private(set) var port: UInt16 = 0
+    public var airPlayPort: NWEndpoint.Port { NWEndpoint.Port(rawValue: airPlay.port)! }
     private let queue = DispatchQueue(label: "fake-tv")
     private let listener: NWListener
-    fileprivate let identity = Curve25519.Signing.PrivateKey()
-    fileprivate let deviceID = Data(UUID().uuidString.utf8)
-    fileprivate var pairedClients: [Data: Data] = [:]
+    let identity = Curve25519.Signing.PrivateKey()
+    let deviceID = Data(UUID().uuidString.utf8)
+    var pairedClients: [Data: Data] = [:]
     /// Commands that get no answer at all.
     fileprivate var ignored: Set<String> = []
     public func ignore(_ commands: Set<String>) { queue.sync { ignored = commands } }
     private var clients: [Client] = []
+    private var airPlay: FakeAirPlay!
     private let log: (@Sendable (String) -> Void)?
 
     // Touched on `queue` only; read through `snapshot`.
-    fileprivate var state = State()
+    var state = State()
     public struct State: Sendable {
         public var buttons: [String] = []
         public var touches: [Touch] = []
@@ -35,11 +37,17 @@ public final class FakeAppleTV: @unchecked Sendable {
         public var skipped = 0.0
         public var awake = true
         public var clientName: String?
+        public var nowPlaying: NowPlaying?
+        /// AirPlay sessions that got as far as asking for updates.
+        public var airPlaySessions = 0
+        public var artworkRequests = 0
+        public var airPlayAttempts = 0
     }
     public var snapshot: State { queue.sync { state } }
 
     public var endpoint: NWEndpoint { .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!) }
 
+    /// AirPlay gets the port after `port`, if there is one.
     public init(pin: String = "1234", port: UInt16 = 0, log: (@Sendable (String) -> Void)? = nil) throws {
         self.pin = pin
         self.log = log
@@ -58,15 +66,34 @@ public final class FakeAppleTV: @unchecked Sendable {
         listener.start(queue: queue)
         guard ready.wait(timeout: .now() + 5) == .success, let bound = listener.port else { throw CompanionError.timedOut }
         self.port = bound.rawValue
+        airPlay = try FakeAirPlay(tv: self, queue: queue, port: port == 0 ? 0 : port + 1)
     }
 
     public func stop() {
         listener.cancel()
         queue.sync { clients.forEach { $0.connection.cancel() } }
+        airPlay.stop()
     }
 
     /// Drops every connection, as a network problem would.
-    public func disconnectClients() { queue.sync { clients.forEach { $0.connection.cancel() }; clients = [] } }
+    public func disconnectClients() {
+        queue.sync { clients.forEach { $0.connection.cancel() }; clients = [] }
+        disconnectAirPlay()
+    }
+
+    public func disconnectAirPlay() { queue.sync { airPlay.disconnectClients() } }
+
+    /// Makes AirPlay turn everyone away, as when access is restricted in the TV's settings.
+    public func setAirPlayAllowed(_ allowed: Bool) { queue.sync { airPlay.allowed = allowed } }
+
+    /// Makes AirPlay hang up on everyone, as when it's still starting.
+    public func setAirPlayReachable(_ reachable: Bool) { queue.sync { airPlay.reachable = reachable } }
+
+    /// Whether AirPlay says what things are called.
+    public func setAirPlayTitles(_ shown: Bool) { queue.sync { airPlay.titles = shown } }
+
+    /// Leaves the picture out of this many answers, as apps do that are still loading it.
+    public func withholdArtwork(times: Int) { queue.sync { airPlay.withheldArtwork = times } }
 
     public func forgetClients() { queue.sync { pairedClients = [:] } }
 
@@ -77,6 +104,51 @@ public final class FakeAppleTV: @unchecked Sendable {
             state.secure = secure
             clients.forEach { $0.event(text == nil ? "_tiStopped" : "_tiStarted", keyboardContent) }
         }
+    }
+
+    /// Starts, changes or (with nil) stops playback.
+    public func setNowPlaying(_ info: NowPlaying?) { queue.sync { changeNowPlaying(info) } }
+
+    fileprivate func changeNowPlaying(_ info: NowPlaying?) {
+        state.nowPlaying = info
+        clients.forEach { $0.event("NowPlayingInfo", nowPlayingContent) }
+        airPlay.playbackChanged()
+    }
+
+    /// Laid out like a real archive, which has every key and points the unknown ones at "$null".
+    fileprivate var nowPlayingContent: OPACK {
+        let info = state.nowPlaying
+        var objects: [BPlist] = [.string("$null"), .other, .other]
+        func add(_ value: BPlist?) -> BPlist {
+            guard let value else { return .uid(0) }
+            objects.append(value)
+            return .uid(objects.count - 1)
+        }
+        objects[1] = .dict([
+            "identifier": add(.string("item")), "metadata": .uid(2), "imageData": add(info?.artwork.map(BPlist.data)),
+            "playbackRate": add(.double(info?.isPlaying == true ? info?.rate ?? 1 : 0)),
+            "playbackState": add(.int(info.map { $0.isPlaying ? 1 : 2 } ?? 3)),
+        ])
+        objects[2] = .dict([
+            // For episodes, the title is the show's.
+            "title": add(.string(info?.subtitle ?? info?.title ?? "")),
+            "episodeTitle": add(info?.subtitle == nil ? nil : info?.title.map(BPlist.string)),
+            "seasonNumber": add(info?.season.map { .int(Int64($0)) }), "episodeNumber": add(info?.episode.map { .int(Int64($0)) }),
+            "bundleID": add(info?.appID.map(BPlist.string)), "duration": add(.double(info?.duration ?? 0)),
+            "timeOffset": add(info?.elapsed.map(BPlist.double)),
+            "timestamp": add((info?.measuredAt.timeIntervalSinceReferenceDate).map(BPlist.double)), "isAppleOriginal": .bool(false),
+        ])
+        let archive = BPlist.dict(["$version": .int(100_000), "$archiver": .string("NSKeyedArchiver"),
+                                   "$top": .dict(["root": .uid(1)]), "$objects": .array(objects)])
+        return ["NowPlayingInfoKey": .data(archive.encoded())]
+    }
+
+    fileprivate func playPause() {
+        guard var info = state.nowPlaying else { return }
+        info.elapsed = info.position(at: Date()) ?? info.elapsed
+        info.measuredAt = Date()
+        info.isPlaying.toggle()
+        changeNowPlaying(info)
     }
 
     public func setAwake(_ awake: Bool) { queue.sync { changeAwake(awake) } }
@@ -103,6 +175,39 @@ public final class FakeAppleTV: @unchecked Sendable {
     fileprivate func note(_ line: String) { log?(line) }
 }
 
+/// The TV's side of pair-verify.
+struct FakeVerification {
+    let tv: FakeAppleTV
+    private let ephemeral = Curve25519.KeyAgreement.PrivateKey()
+    private var clientEphemeral = Data()
+    private(set) var shared = Data()
+
+    init(tv: FakeAppleTV) { self.tv = tv }
+
+    private var key: SymmetricKey {
+        PairingCrypto.derive(shared, salt: "Pair-Verify-Encrypt-Salt", info: "Pair-Verify-Encrypt-Info")
+    }
+
+    mutating func start(_ tlv: TLV8) throws -> TLV8 {
+        clientEphemeral = tlv[.publicKey] ?? Data()
+        shared = try ephemeral.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: clientEphemeral)).withUnsafeBytes { Data($0) }
+        let ours = ephemeral.publicKey.rawRepresentation
+        let answer = TLV8([(.identifier, tv.deviceID),
+                           (.signature, try tv.identity.signature(for: ours + tv.deviceID + clientEphemeral))])
+        return TLV8([(.state, Data([2])), (.publicKey, ours), (.encryptedData, try PairingCrypto.seal(answer, key, "PV-Msg02"))])
+    }
+
+    func finish(_ tlv: TLV8) throws -> TLV8 {
+        let info = try PairingCrypto.open(tlv[.encryptedData] ?? Data(), key, "PV-Msg03")
+        guard let id = info[.identifier], let signature = info[.signature], let known = tv.pairedClients[id],
+              try Curve25519.Signing.PublicKey(rawRepresentation: known)
+                .isValidSignature(signature, for: clientEphemeral + id + ephemeral.publicKey.rawRepresentation) else {
+            return TLV8([(.state, Data([4])), (.error, Data([2]))])
+        }
+        return TLV8([(.state, Data([4]))])
+    }
+}
+
 private final class Client {
     unowned let tv: FakeAppleTV
     let connection: NWConnection
@@ -113,8 +218,8 @@ private final class Client {
     // Pairing state
     let salt = SymmetricKey(size: .bits128).bytes
     let secret = SymmetricKey(size: .bits256).bytes
-    var srpPublic = Data(), srpKey = Data(), shared = Data(), clientEphemeral = Data()
-    let ephemeral = Curve25519.KeyAgreement.PrivateKey()
+    var srpPublic = Data(), srpKey = Data()
+    lazy var verification = FakeVerification(tv: tv)
 
     init(tv: FakeAppleTV, connection: NWConnection) { self.tv = tv; self.connection = connection }
 
@@ -163,7 +268,7 @@ private final class Client {
         case (.pairSetupStart, 1): reply = setup1()
         case (.pairSetupNext, 3): reply = setup3(tlv)
         case (.pairSetupNext, 5): reply = try setup5(tlv)
-        case (.pairVerifyStart, 1): reply = try verify1(tlv)
+        case (.pairVerifyStart, 1): reply = try verification.start(tlv)
         case (.pairVerifyNext, 3): return try verify3(tlv)
         default: throw CompanionError.malformed("step \(step)")
         }
@@ -210,28 +315,11 @@ private final class Client {
 
     // MARK: Pair-verify
 
-    private var verifyKey: SymmetricKey {
-        PairingCrypto.derive(shared, salt: "Pair-Verify-Encrypt-Salt", info: "Pair-Verify-Encrypt-Info")
-    }
-
-    private func verify1(_ tlv: TLV8) throws -> TLV8 {
-        clientEphemeral = tlv[.publicKey] ?? Data()
-        shared = try ephemeral.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: clientEphemeral)).withUnsafeBytes { Data($0) }
-        let ours = ephemeral.publicKey.rawRepresentation
-        let answer = TLV8([(.identifier, tv.deviceID),
-                           (.signature, try tv.identity.signature(for: ours + tv.deviceID + clientEphemeral))])
-        return TLV8([(.state, Data([2])), (.publicKey, ours), (.encryptedData, try PairingCrypto.seal(answer, verifyKey, "PV-Msg02"))])
-    }
-
     private func verify3(_ tlv: TLV8) throws {
-        let info = try PairingCrypto.open(tlv[.encryptedData] ?? Data(), verifyKey, "PV-Msg03")
-        guard let id = info[.identifier], let signature = info[.signature], let key = tv.pairedClients[id],
-              try Curve25519.Signing.PublicKey(rawRepresentation: key)
-                .isValidSignature(signature, for: clientEphemeral + id + ephemeral.publicKey.rawRepresentation) else {
-            return send(.pairVerifyNext, ["_pd": .data(TLV8([(.state, Data([4])), (.error, Data([2]))]).encoded())])
-        }
-        send(.pairVerifyNext, ["_pd": .data(TLV8([(.state, Data([4]))]).encoded())])
-        let theirs = PairingCrypto.sessionKeys(shared)
+        let answer = try verification.finish(tlv)
+        send(.pairVerifyNext, ["_pd": .data(answer.encoded())])
+        guard answer[.error] == nil else { return }
+        let theirs = PairingCrypto.sessionKeys(verification.shared)
         codec.enableEncryption(SessionKeys(output: theirs.input, input: theirs.output))
         encrypted = true
         tv.note("client connected")
@@ -265,6 +353,9 @@ private final class Client {
         case "_tiStart": reply(tv.keyboardContent)
         case "_interest":
             if content["_regEvents"] == .array(["_iMC"]) { event("_iMC", ["_mcF": 0x103]) }
+        case "FetchCurrentNowPlayingInfoEvent":
+            event("NowPlayingInfo", tv.nowPlayingContent)
+            reply([:])
         case "FetchAttentionState": reply(["state": .int(tv.state.awake ? 3 : 1)])
         case "_hidC": button(content, reply: { reply([:]) }, refuse: refuse)
         case "_hidT":
@@ -310,6 +401,7 @@ private final class Client {
             guard held.remove(code) != nil else { return refuse("Missing button DOWN") }
             tv.state.buttons.append("\(button)")
             tv.note("\(button)")
+            if button == .playPause { tv.playPause() }
         }
         reply()
     }

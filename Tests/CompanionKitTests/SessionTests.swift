@@ -7,6 +7,8 @@ private final class Events: @unchecked Sendable {
     private var list: [RemoteEvent] = []
     func add(_ event: RemoteEvent) { lock.withLock { list.append(event) } }
     var all: [RemoteEvent] { lock.withLock { list } }
+    /// The latest news about playback, among events of other kinds.
+    var playback: RemoteEvent? { all.last { if case .nowPlaying = $0 { true } else { false } } }
 }
 
 final class SessionTests: XCTestCase {
@@ -22,7 +24,7 @@ final class SessionTests: XCTestCase {
     }
 
     private func connect(_ credentials: Credentials) async throws -> RemoteConnection {
-        try await RemoteConnection.open(endpoint: tv.endpoint, credentials: credentials, client: info) { [events] in events.add($0) }
+        try await RemoteConnection.open(endpoint: tv.endpoint, airPlayPort: tv.airPlayPort, credentials: credentials, client: info) { [events] in events.add($0) }
     }
 
     private func eventually(_ what: String, line: UInt = #line, _ check: () -> Bool) async throws {
@@ -100,10 +102,99 @@ final class SessionTests: XCTestCase {
         remote.close()
     }
 
+    private let playing = NowPlaying(title: "The Café", subtitle: "Harbor Lights", season: 1, episode: 4, appID: "com.example.tv", appName: "Example TV",
+                                     artwork: Data(repeating: 7, count: 300_000), isPlaying: true, duration: 1800, elapsed: 60, measuredAt: 800_000_000)
+
+    func testNowPlaying() async throws {
+        // It's there from the start if it was playing before this Mac connected.
+        tv.setNowPlaying(playing)
+        let remote = try await connect(pair())
+        try await eventually("what's playing") { events.playback == .nowPlaying(playing) }
+        try await remote.tap(.playPause)
+        try await eventually("pause") { if case .nowPlaying(let info?) = events.playback { !info.isPlaying && info.artwork == playing.artwork } else { false } }
+        XCTAssertEqual(tv.snapshot.artworkRequests, 1)
+        var other = playing
+        other.title = "The Pier"
+        other.artwork = Data("other".utf8)
+        tv.setNowPlaying(other)
+        try await eventually("next episode") { events.playback == .nowPlaying(other) }
+        // The new title must never have come with the old picture.
+        XCTAssertFalse(events.all.contains { if case .nowPlaying(let info?) = $0 { info.title == other.title && info.artwork == playing.artwork } else { false } })
+        tv.setNowPlaying(nil)
+        try await eventually("stop") { events.playback == .nowPlaying(nil) }
+        remote.close()
+    }
+
+    func testNowPlayingWithoutAirPlay() async throws {
+        tv.setAirPlayAllowed(false)
+        tv.setNowPlaying(playing)
+        let remote = try await connect(pair())
+        var basic = playing
+        basic.appName = nil  // the Companion protocol doesn't have it
+        try await eventually("basics") { events.playback == .nowPlaying(basic) }
+        try await remote.tap(.select)
+        XCTAssertEqual(tv.snapshot.airPlaySessions, 0)
+        remote.close()
+    }
+
+    func testAirPlayReconnects() async throws {
+        tv.setNowPlaying(playing)
+        let remote = try await connect(pair())
+        try await eventually("details") { events.playback == .nowPlaying(playing) }
+        tv.disconnectAirPlay()
+        try await eventually("basics") { if case .nowPlaying(let info?) = events.playback { info.appName == nil } else { false } }
+        try await Task.sleep(for: .seconds(1.5))
+        try await eventually("details again") { events.playback == .nowPlaying(playing) }
+        XCTAssertEqual(tv.snapshot.airPlaySessions, 2)
+        XCTAssertFalse(events.all.contains { if case .closed = $0 { true } else { false } })
+        remote.close()
+        try await Task.sleep(for: .seconds(2.5))
+        XCTAssertEqual(tv.snapshot.airPlaySessions, 2)  // closing means staying closed
+    }
+
+    func testRetriesArtwork() async throws {
+        tv.withholdArtwork(times: 1)
+        tv.setNowPlaying(playing)
+        let remote = try await connect(pair())
+        // The Companion protocol has the picture too, so look at what AirPlay was asked.
+        try await eventually("second request") { tv.snapshot.artworkRequests == 2 }
+        try await eventually("picture") { events.playback == .nowPlaying(playing) }
+        remote.close()
+    }
+
+    func testRetriesAirPlayWhenTheTVWakes() async throws {
+        tv.setAirPlayReachable(false)
+        tv.setNowPlaying(playing)
+        tv.setAwake(false)
+        let remote = try await connect(pair())
+        try await eventually("first attempt") { tv.snapshot.airPlayAttempts == 1 }
+        try await Task.sleep(for: .seconds(1.5))
+        try await eventually("second attempt") { tv.snapshot.airPlayAttempts == 2 }
+        // The next one would be 4 seconds later.
+        try await Task.sleep(for: .milliseconds(200))
+        tv.setAirPlayReachable(true)
+        tv.setAwake(true)
+        try await eventually("details") { events.playback == .nowPlaying(playing) }
+        XCTAssertEqual(tv.snapshot.airPlayAttempts, 3)
+        remote.close()
+    }
+
+    func testKeepsTheTitleIfAirPlayHasNone() async throws {
+        tv.setNowPlaying(playing)
+        let remote = try await connect(pair())
+        try await eventually("details") { events.playback == .nowPlaying(playing) }
+        tv.setAirPlayTitles(false)
+        var other = playing
+        other.title = "The Pier"
+        tv.setNowPlaying(other)
+        try await eventually("title") { events.playback == .nowPlaying(other) }
+        remote.close()
+    }
+
     /// Optional setup steps that get no answer must not hold up the connection.
     func testConnectsWhenOptionalStepsAreIgnored() async throws {
         let credentials = try await pair()
-        tv.ignore(["TVRCSessionStart", "_tiStart", "FetchAttentionState"])
+        tv.ignore(["TVRCSessionStart", "_tiStart", "FetchAttentionState", "FetchCurrentNowPlayingInfoEvent"])
         let start = ContinuousClock.now
         let remote = try await connect(credentials)
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(2))
@@ -145,7 +236,7 @@ final class SessionTests: XCTestCase {
         let other = try FakeAppleTV()
         defer { other.stop() }
         await expectError(.notPaired) {
-            _ = try await RemoteConnection.open(endpoint: other.endpoint, credentials: credentials, client: info) { _ in }
+            _ = try await RemoteConnection.open(endpoint: other.endpoint, airPlayPort: other.airPlayPort, credentials: credentials, client: info) { _ in }
         }
     }
 

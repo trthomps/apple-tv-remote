@@ -89,7 +89,7 @@ enum Prefs {
 }
 
 enum Debug {
-    /// "127.0.0.1:port" of a running fake-apple-tv, used instead of real devices.
+    /// "127.0.0.1:port[:airplay-port]" of a running fake-apple-tv, used instead of real devices.
     static let host = ProcessInfo.processInfo.environment["TVREMOTE_DEBUG_HOST"]
     static let tourFolder = host == nil ? nil : ProcessInfo.processInfo.environment["TVREMOTE_DEBUG_TOUR"].map { URL(fileURLWithPath: $0) }
 }

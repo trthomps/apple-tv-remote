@@ -1,5 +1,5 @@
+import AppKit
 import CompanionKit
-import Foundation
 import Network
 import Observation
 
@@ -25,6 +25,8 @@ final class RemoteModel {
     private(set) var canMute = false
     private(set) var isMuted = false
     private(set) var apps: [TVApp] = []
+    private(set) var nowPlaying: NowPlaying?
+    private(set) var artwork: NSImage?
     private(set) var keyboardActive = false
     /// The TV's text field is for a password.
     private(set) var keyboardSecure = false
@@ -69,8 +71,11 @@ final class RemoteModel {
     init() {
         if let host = Debug.host {
             let parts = host.split(separator: ":")
-            if parts.count == 2, let port = NWEndpoint.Port(String(parts[1])) {
-                found([TVDevice(id: "debug", name: "Living Room", model: nil, endpoint: .hostPort(host: .init(String(parts[0])), port: port))])
+            if parts.count >= 2, let port = NWEndpoint.Port(String(parts[1])) {
+                var device = TVDevice(id: "debug", name: "Living Room", model: nil, endpoint: .hostPort(host: .init(String(parts[0])), port: port))
+                // fake-apple-tv prints where it has AirPlay. If it was given a port, that's the next one.
+                device.airPlayPort = parts.count > 2 ? NWEndpoint.Port(String(parts[2])) ?? port : NWEndpoint.Port(rawValue: port.rawValue + 1) ?? port
+                found([device])
             }
             return
         }
@@ -181,7 +186,7 @@ final class RemoteModel {
         attempt = Task { [self] in
             do {
                 let client = RemoteConnection.ClientInfo(installID: Prefs.installID, name: macName)
-                let opened = try await RemoteConnection.open(endpoint: device.endpoint, credentials: credentials, client: client) { [weak self = self] event in
+                let opened = try await RemoteConnection.open(endpoint: device.endpoint, airPlayPort: device.airPlayPort, credentials: credentials, client: client) { [weak self = self] event in
                     // The main queue, unlike a Task per event, keeps events in order.
                     DispatchQueue.main.async { self?.handle(event, generation) }
                 }
@@ -220,6 +225,7 @@ final class RemoteModel {
     private func resetSession() {
         connection = nil
         held = []
+        setNowPlaying(nil)
         keyboardActive = false
         keyboardSecure = false
         canMute = false
@@ -271,10 +277,16 @@ final class RemoteModel {
             keyboardActive = false
             keyboardSecure = false
             setRemoteText("")
+        case .nowPlaying(let info): setNowPlaying(info)
         case .closed(let error):
             // While still connecting, the attempt deals with it.
             if connection != nil { lost(error) } else { closedEarly = error }
         }
+    }
+
+    private func setNowPlaying(_ info: NowPlaying?) {
+        if info?.artwork != nowPlaying?.artwork { artwork = info?.artwork.flatMap(NSImage.init(data:)) }
+        nowPlaying = info
     }
 
     private func setRemoteText(_ value: String) {

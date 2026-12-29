@@ -3,7 +3,9 @@ import Foundation
 /// A small binary property list codec. Foundation's can't express the UID references that keyed
 /// archives are made of, and the Apple TV's keyboard messages are keyed archives of private classes.
 public indirect enum BPlist: Equatable, Sendable {
+    case bool(Bool)
     case int(Int64)
+    case double(Double)
     case string(String)
     case data(Data)
     case uid(Int)
@@ -14,6 +16,14 @@ public indirect enum BPlist: Equatable, Sendable {
     public subscript(key: String) -> BPlist? { if case .dict(let d) = self { d[key] } else { nil } }
     public var stringValue: String? { if case .string(let v) = self { v } else { nil } }
     public var intValue: Int64? { if case .int(let v) = self { v } else { nil } }
+    /// Any number.
+    public var doubleValue: Double? {
+        switch self {
+        case .int(let v): Double(v)
+        case .double(let v): v
+        default: nil
+        }
+    }
     public var dataValue: Data? { if case .data(let v) = self { v } else { nil } }
 
     /// Follows `path` from `$top` through a keyed archive's object table.
@@ -43,7 +53,9 @@ public indirect enum BPlist: Equatable, Sendable {
             let index = objects.count
             objects.append(Data())
             switch value {
+            case .bool(let v): objects[index] = Data([v ? 0x09 : 0x08])
             case .int(let v): objects[index] = Data([0x13]) + withUnsafeBytes(of: v.bigEndian) { Data($0) }
+            case .double(let v): objects[index] = Data([0x23]) + withUnsafeBytes(of: v.bitPattern.bigEndian) { Data($0) }
             case .string(let v):
                 if v.utf8.allSatisfy({ $0 < 0x80 }) {
                     objects[index] = header(0x50, v.utf8.count) + Data(v.utf8)
@@ -118,9 +130,15 @@ public indirect enum BPlist: Equatable, Sendable {
                 return list.count == n ? list : nil
             }
             switch kind {
+            case 0x00 where low == 8 || low == 9: return .bool(low == 9)
             case 0x10:
-                guard low <= 3, let raw = slice(1 << low) else { return .other }
+                // Unsigned numbers can come as 16 bytes, though only the last 8 matter.
+                guard low <= 4, let raw = slice(1 << low)?.suffix(8) else { return .other }
                 return .int(Int64(bitPattern: raw.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }))
+            case 0x20:
+                guard low == 2 || low == 3, let raw = slice(1 << low) else { return .other }
+                let bits = raw.reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+                return .double(low == 3 ? Double(bitPattern: bits) : Double(Float(bitPattern: UInt32(bits))))
             case 0x40: return slice(length).map { .data(Data($0)) }
             case 0x50: return slice(length).flatMap { String(bytes: $0, encoding: .ascii) }.map { .string($0) }
             case 0x60:

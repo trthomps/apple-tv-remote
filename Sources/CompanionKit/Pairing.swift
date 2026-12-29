@@ -42,6 +42,36 @@ extension SymmetricKey {
     public var bytes: Data { withUnsafeBytes { Data($0) } }
 }
 
+/// The Mac's side of pair-verify, whichever protocol carries the messages.
+struct Verification {
+    private let credentials: Credentials
+    private let ephemeral = Curve25519.KeyAgreement.PrivateKey()
+
+    init(_ credentials: Credentials) { self.credentials = credentials }
+
+    var hello: TLV8 { TLV8([(.state, Data([1])), (.publicKey, ephemeral.publicKey.rawRepresentation)]) }
+
+    /// Checks the TV's identity. Returns the proof of ours and the secret to derive session keys from.
+    func answer(to hello: TLV8) throws -> (TLV8, shared: Data) {
+        let ours = ephemeral.publicKey.rawRepresentation
+        guard let theirs = hello[.publicKey], let sealed = hello[.encryptedData] else {
+            throw CompanionError.malformed("incomplete verification")
+        }
+        let shared = try ephemeral.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: theirs)).withUnsafeBytes { Data($0) }
+        let key = PairingCrypto.derive(shared, salt: "Pair-Verify-Encrypt-Salt", info: "Pair-Verify-Encrypt-Info")
+        let identity = try PairingCrypto.open(sealed, key, "PV-Msg02")
+        guard let id = identity[.identifier], let signature = identity[.signature], id == credentials.deviceID,
+              try Curve25519.Signing.PublicKey(rawRepresentation: credentials.devicePublicKey)
+                .isValidSignature(signature, for: theirs + id + ours) else { throw CompanionError.notPaired }
+
+        let clientID = Data(credentials.clientID.utf8)
+        let proof = try Curve25519.Signing.PrivateKey(rawRepresentation: credentials.clientPrivateKey)
+            .signature(for: ours + clientID + theirs)
+        let answer = try PairingCrypto.seal(TLV8([(.identifier, clientID), (.signature, proof)]), key, "PV-Msg03")
+        return (TLV8([(.state, Data([3])), (.encryptedData, answer)]), shared)
+    }
+}
+
 extension CompanionSession {
     /// Exchanges one pairing step and unwraps errors.
     func pairingStep(_ type: FrameType, _ tlv: TLV8, _ extra: [(String, OPACK)] = [],
@@ -63,25 +93,10 @@ extension CompanionSession {
 
     /// Proves both identities and turns on encryption.
     public func verify(_ credentials: Credentials) async throws {
-        let ephemeral = Curve25519.KeyAgreement.PrivateKey()
-        let ours = ephemeral.publicKey.rawRepresentation
-        let hello = try await pairingStep(.pairVerifyStart, TLV8([(.state, Data([1])), (.publicKey, ours)]), [("_auTy", 4)])
-        guard let theirs = hello[.publicKey], let sealed = hello[.encryptedData] else {
-            throw CompanionError.malformed("incomplete verification")
-        }
-        let shared = try ephemeral.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: theirs)).withUnsafeBytes { Data($0) }
-        let key = PairingCrypto.derive(shared, salt: "Pair-Verify-Encrypt-Salt", info: "Pair-Verify-Encrypt-Info")
-        let identity = try PairingCrypto.open(sealed, key, "PV-Msg02")
-        guard let id = identity[.identifier], let signature = identity[.signature], id == credentials.deviceID,
-              try Curve25519.Signing.PublicKey(rawRepresentation: credentials.devicePublicKey)
-                .isValidSignature(signature, for: theirs + id + ours) else { throw CompanionError.notPaired }
-
-        let clientID = Data(credentials.clientID.utf8)
-        let proof = try Curve25519.Signing.PrivateKey(rawRepresentation: credentials.clientPrivateKey)
-            .signature(for: ours + clientID + theirs)
-        let answer = try PairingCrypto.seal(TLV8([(.identifier, clientID), (.signature, proof)]), key, "PV-Msg03")
-        _ = try await pairingStep(.pairVerifyNext, TLV8([(.state, Data([3])), (.encryptedData, answer)]),
-                                  activating: PairingCrypto.sessionKeys(shared))
+        let verification = Verification(credentials)
+        let hello = try await pairingStep(.pairVerifyStart, verification.hello, [("_auTy", 4)])
+        let (answer, shared) = try verification.answer(to: hello)
+        _ = try await pairingStep(.pairVerifyNext, answer, activating: PairingCrypto.sessionKeys(shared))
     }
 
     /// Runs the first half of verification with a throwaway key. Nothing appears on the TV, and a

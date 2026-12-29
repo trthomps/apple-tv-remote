@@ -29,6 +29,8 @@ final class TouchSurfaceView: NSView {
 
     private enum Gesture { case idle, pressed(at: CGPoint), dragging, holding }
     private var gesture = Gesture.idle
+    /// The touchpad's size when the mouse went down. It can change during a drag, which mustn't look like movement.
+    private var gestureSize: CGSize?
     private var holdTimer: Timer?
     private var swipe: Swipe?
     private var lastWheelStep = Date.distantPast
@@ -47,8 +49,9 @@ final class TouchSurfaceView: NSView {
     private func location(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
 
     private func scaled(_ point: CGPoint) -> CGPoint {
-        CGPoint(x: point.x / max(bounds.width, 1) * RemoteConnection.touchSize,
-                y: point.y / max(bounds.height, 1) * RemoteConnection.touchSize)
+        let size = gestureSize ?? bounds.size
+        return CGPoint(x: point.x / max(size.width, 1) * RemoteConnection.touchSize,
+                       y: point.y / max(size.height, 1) * RemoteConnection.touchSize)
     }
 
     private func show(_ point: CGPoint?) {
@@ -60,6 +63,7 @@ final class TouchSurfaceView: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(nil)
         gesture = .pressed(at: location(event))
+        gestureSize = bounds.size
         show(scaled(location(event)))
         holdTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -93,12 +97,14 @@ final class TouchSurfaceView: NSView {
         case .idle: break
         }
         gesture = .idle
+        gestureSize = nil
         show(nil)
     }
 
     private func button(at point: CGPoint) -> RemoteButton {
         let edge: CGFloat = 0.2
-        let x = point.x / max(bounds.width, 1), y = point.y / max(bounds.height, 1)
+        let size = gestureSize ?? bounds.size
+        let x = point.x / max(size.width, 1), y = point.y / max(size.height, 1)
         // The closest edge wins in the corners.
         let nearest = [(x, RemoteButton.left), (1 - x, .right), (y, .up), (1 - y, .down)].min { $0.0 < $1.0 }!
         return nearest.0 < edge ? nearest.1 : .select

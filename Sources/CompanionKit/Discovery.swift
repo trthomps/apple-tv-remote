@@ -8,6 +8,8 @@ public struct TVDevice: Identifiable, Hashable, Sendable {
     public let name: String
     public let model: String?
     public let endpoint: NWEndpoint
+    /// Always the same on real devices.
+    public var airPlayPort: NWEndpoint.Port = 7000
 
     public init(id: String, name: String, model: String?, endpoint: NWEndpoint) {
         self.id = id

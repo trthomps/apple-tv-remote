@@ -87,6 +87,10 @@ private struct ControlsView: View {
     var body: some View {
         VStack(spacing: 14) {
             touchpad
+            // Typing needs the room more.
+            if let info = model.nowPlaying, !model.keyboardActive, model.isAwake != false {
+                NowPlayingCard(info: info, artwork: model.artwork)
+            }
             if model.keyboardActive {
                 Group {
                     if model.keyboardSecure {
@@ -111,7 +115,8 @@ private struct ControlsView: View {
             HStack(spacing: 18) {
                 VStack(spacing: 12) {
                     hold(.menu, "chevron.backward", "Back")
-                    hold(.playPause, "playpause.fill", "Play or pause")
+                    // One button that changes its looks. Swapping buttons would lose the release of one that's down.
+                    hold(.playPause, playPause.symbol, playPause.label)
                     Button(action: model.toggleMute) {
                         Image(systemName: model.isMuted ? "speaker.slash.fill" : "speaker.fill")
                     }
@@ -133,6 +138,14 @@ private struct ControlsView: View {
                 skip(-10, "gobackward.10", "Back 10 seconds")
                 skip(10, "goforward.10", "Forward 10 seconds")
             }
+        }
+    }
+
+    private var playPause: (symbol: String, label: String) {
+        switch model.nowPlaying?.isPlaying {
+        case true?: ("pause.fill", "Pause")
+        case false?: ("play.fill", "Play")
+        case nil: ("playpause.fill", "Play or pause")
         }
     }
 
@@ -174,6 +187,78 @@ private struct ControlsView: View {
             .foregroundStyle(.white.opacity(0.75))
             .help(label)
             .accessibilityLabel(label)
+    }
+}
+
+/// What's playing, how far along it is, and where it's from.
+private struct NowPlayingCard: View {
+    let info: NowPlaying
+    let artwork: NSImage?
+
+    private var title: String { info.title ?? info.appName ?? (info.isPlaying ? "Playing" : "Paused") }
+
+    private var details: String? {
+        var parts = [info.subtitle].compactMap { $0 }
+        switch (info.season, info.episode) {
+        case (let season?, let episode?): parts.append("S\(season), E\(episode)")
+        case (nil, let episode?): parts.append("Episode \(episode)")
+        default: break
+        }
+        if parts.isEmpty, title != info.appName, let app = info.appName { parts = [app] }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            picture
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                if let details { Text(details).font(.system(size: 11)).foregroundStyle(.secondary) }
+                if info.duration != nil, info.elapsed != nil {
+                    // Nothing to redraw while it's paused.
+                    TimelineView(.animation(minimumInterval: 1, paused: !info.isPlaying)) { context in progress(at: context.date) }
+                }
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .help([title, details, info.appName].compactMap { $0 }.joined(separator: "\n"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Now playing")
+        .accessibilityValue([title, details].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private var picture: some View {
+        ZStack {
+            Rectangle().fill(.white.opacity(0.10))
+            if let artwork {
+                Image(nsImage: artwork).resizable().scaledToFill()
+            } else {
+                Image(systemName: "play.tv").font(.system(size: 18)).foregroundStyle(.white.opacity(0.4))
+            }
+        }
+        .frame(width: 48, height: 48)
+        .clipShape(.rect(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private func progress(at date: Date) -> some View {
+        if let position = info.position(at: date), let duration = info.duration {
+            HStack(spacing: 6) {
+                Text(Self.time(Int(position)))
+                Capsule().fill(.white.opacity(0.2)).frame(height: 3).overlay(alignment: .leading) {
+                    GeometryReader { Capsule().frame(width: $0.size.width * position / duration) }
+                }
+                Text("−" + Self.time(max(Int(duration) - Int(position), 0)))
+            }
+            .font(.system(size: 10).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.6))
+        }
+    }
+
+    private static func time(_ total: Int) -> String {
+        let hours = total / 3600
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, total / 60 % 60, total % 60) : String(format: "%d:%02d", total / 60, total % 60)
     }
 }
 

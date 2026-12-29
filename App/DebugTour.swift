@@ -76,6 +76,34 @@ struct DebugTour {
         (window.firstResponder as? NSTextView)?.insertText("word", replacementRange: NSRange(location: NSNotFound, length: 0))
         await pause(0.3)
         snapshot("8-password")
+        tellTV("")
+        await wait("password field to close") { !model.keyboardActive }
+        tellTV("!show")
+        await wait("show") { model.nowPlaying?.title == "The Lighthouse" && model.nowPlaying?.appName != nil && model.artwork != nil }
+        snapshot("9-show")
+        key(49)
+        await wait("pause") { model.nowPlaying?.isPlaying == false }
+        snapshot("10-paused")
+        // A button that's down when playback changes must still be let go.
+        let playButton = NSPoint(x: 93, y: window.frame.height - 386)
+        mouse(.leftMouseDown, playButton)
+        await pause(0.2)
+        tellTV("!song")
+        await wait("song") { model.nowPlaying?.subtitle == "The Band — The Album" && model.artwork != nil }
+        mouse(.leftMouseUp, playButton)
+        await wait("the button to be let go") { model.nowPlaying?.isPlaying == false }
+        tellTV("!song")
+        await wait("song again") { model.nowPlaying?.isPlaying == true && model.artwork != nil }
+        snapshot("11-song")
+        // The touchpad gets taller when this ends, which mustn't move a finger that's on it.
+        mouse(.leftMouseDown, NSPoint(x: pad.midX, y: pad.midY))
+        mouse(.leftMouseDragged, NSPoint(x: pad.midX, y: pad.midY - 10))
+        await pause(0.1)
+        tellTV("!stop")
+        await wait("stop") { model.nowPlaying == nil && model.artwork == nil }
+        mouse(.leftMouseDragged, NSPoint(x: pad.midX, y: pad.midY - 10))
+        mouse(.leftMouseUp, NSPoint(x: pad.midX, y: pad.midY - 10))
+        await pause(0.1)
         model.togglePower()
         await wait("sleep") { model.isAwake == false }
         snapshot("7-asleep")

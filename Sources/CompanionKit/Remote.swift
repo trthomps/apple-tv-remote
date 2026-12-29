@@ -19,6 +19,8 @@ public enum RemoteEvent: Sendable, Equatable {
     /// A text field gained focus on the TV. `secure` means it's for a password.
     case keyboardShown(text: String, secure: Bool = false)
     case keyboardHidden
+    /// Playback started, changed or ended (nil).
+    case nowPlaying(NowPlaying?)
     case closed(CompanionError)
 }
 
@@ -32,12 +34,25 @@ public final class RemoteConnection: @unchecked Sendable {
         public var installID: String
         public var name: String
         public init(installID: String, name: String) { self.installID = installID; self.name = name }
+
+        /// Not this Mac's real address, but something of that form.
+        var macAddress: String {
+            stride(from: 0, to: 12, by: 2).map { String(installID.dropFirst($0).prefix(2)).uppercased() }.joined(separator: ":")
+        }
     }
 
     private let session: CompanionSession
     private let started = DispatchTime.now().uptimeNanoseconds
     private let lock = NSLock()
     private var keyboardSession: Data?
+    /// The Companion protocol's idea of what's playing, and AirPlay's more complete one.
+    private var basicPlayback: NowPlaying?
+    private var fullPlayback: NowPlaying?
+    private var feed: NowPlayingFeed?
+    private var feedTask: Task<Void, Never>?
+    /// The wait before trying AirPlay again.
+    private var feedPause: Task<Void, Never>?
+    private var ended = false
     private let onEvent: @Sendable (RemoteEvent) -> Void
 
     private init(session: CompanionSession, onEvent: @escaping @Sendable (RemoteEvent) -> Void) {
@@ -45,18 +60,22 @@ public final class RemoteConnection: @unchecked Sendable {
         self.onEvent = onEvent
     }
 
-    public static func open(endpoint: NWEndpoint, credentials: Credentials, client: ClientInfo,
+    public static func open(endpoint: NWEndpoint, airPlayPort: NWEndpoint.Port = 7000, credentials: Credentials, client: ClientInfo,
                             onEvent: @escaping @Sendable (RemoteEvent) -> Void) async throws -> RemoteConnection {
         let session = CompanionSession(endpoint: endpoint)
         let remote = RemoteConnection(session: session, onEvent: onEvent)
         session.setHandlers(
             event: { [weak remote] in remote?.received($0, $1) },
-            close: { onEvent(.closed($0 as? CompanionError ?? .closed(nil))) })
+            close: { [weak remote] in
+                remote?.stopFeed()
+                onEvent(.closed($0 as? CompanionError ?? .closed(nil)))
+            })
         do {
             try await session.open()
             try await session.verify(credentials)
             try await remote.start(credentials, client)
             try await session.checkOpen()
+            remote.startFeed(port: airPlayPort, credentials, client)
             return remote
         } catch {
             session.close()
@@ -64,7 +83,10 @@ public final class RemoteConnection: @unchecked Sendable {
         }
     }
 
+    deinit { stopFeed() }
+
     public func close() {
+        stopFeed()
         send("_sessionStop", ["_srvT": "com.apple.tvremoteservices", "_sid": .int(sessionID)])
         session.close()
     }
@@ -73,14 +95,9 @@ public final class RemoteConnection: @unchecked Sendable {
 
     private func start(_ credentials: Credentials, _ client: ClientInfo) async throws {
         // The Apple TV expects a phone-like description. These values are known to be accepted.
-        let id = client.installID
-        let mac = stride(from: 0, to: 12, by: 2).map { offset -> String in
-            let start = id.index(id.startIndex, offsetBy: offset, limitedBy: id.endIndex) ?? id.endIndex
-            return String(id[start...].prefix(2)).uppercased()
-        }.joined(separator: ":")
         _ = try await request("_systemInfo", [
-            "_bf": 0, "_cf": 512, "_clFl": 128, "_i": .string(id), "_idsID": .data(Data(credentials.clientID.utf8)),
-            "_pubID": .string(mac), "_sf": 256, "_sv": "170.18", "model": "iPhone10,6", "name": .string(client.name),
+            "_bf": 0, "_cf": 512, "_clFl": 128, "_i": .string(client.installID), "_idsID": .data(Data(credentials.clientID.utf8)),
+            "_pubID": .string(client.macAddress), "_sf": 256, "_sv": "170.18", "model": "iPhone10,6", "name": .string(client.name),
         ])
         _ = try await request("_touchStart", ["_height": .double(Self.touchSize), "_tFl": 0, "_width": .double(Self.touchSize)])
         let localID = UInt64(UInt32.random(in: 0...UInt32.max))
@@ -90,9 +107,10 @@ public final class RemoteConnection: @unchecked Sendable {
         // Everything below is optional: older or newer tvOS versions may refuse or ignore some of it,
         // so nothing waits for the answers.
         send("TVRCSessionStart", ["ProtocolVersionKey": "1.2"])
-        for event in ["_iMC", "SystemStatus", "TVSystemStatus"] {
+        for event in ["_iMC", "SystemStatus", "TVSystemStatus", "NowPlayingInfo"] {
             session.post(Self.message("_interest", type: 1, ["_regEvents": .array([.string(event)])]))
         }
+        send("FetchCurrentNowPlayingInfoEvent", [:])  // answered with a NowPlayingInfo event
         Task { [weak self] in if let keyboard = try? await self?.request("_tiStart", [:]) { self?.keyboardChanged(keyboard) } }
         Task { [weak self] in if let state = try? await self?.request("FetchAttentionState", [:]) { self?.powerChanged(state) } }
     }
@@ -177,6 +195,79 @@ public final class RemoteConnection: @unchecked Sendable {
         onEvent(state.map { .keyboardShown(text: $0.text, secure: $0.secure) } ?? .keyboardHidden)
     }
 
+    // MARK: What's playing
+
+    private var playback: NowPlaying? {
+        guard var info = fullPlayback else { return basicPlayback }
+        // Apps can start playing before they say what.
+        if info.title == nil, let basic = basicPlayback, basic.appID == nil || basic.appID == info.appID {
+            info.title = basic.title
+            info.subtitle = info.subtitle ?? basic.subtitle
+        }
+        return info
+    }
+
+    private func playbackChanged(_ change: (RemoteConnection) -> Void) {
+        // Reported under the lock, so that updates from the two sources can't overtake each other.
+        lock.withLock {
+            let before = playback
+            change(self)
+            let after = playback
+            if before != after, !ended { onEvent(.nowPlaying(after)) }
+        }
+    }
+
+    /// Keeps an AirPlay session open for as long as this connection lasts. Everything else works without it.
+    private func startFeed(port: NWEndpoint.Port, _ credentials: Credentials, _ client: ClientInfo) {
+        guard let host = session.remoteHost else { return }
+        let task = Task { [weak self] in
+            var delay = 2.0
+            while !Task.isCancelled {
+                let (closing, closed) = AsyncStream<Never>.makeStream()
+                let feed = NowPlayingFeed(host: host, port: port, onChange: { [weak self] info in self?.playbackChanged { $0.fullPlayback = info } },
+                                          onClose: { _ in closed.finish() })
+                guard self?.adopt(feed) == true else { return }
+                do {
+                    try await feed.open(credentials, client)
+                    let opened = ContinuousClock.now
+                    for await _ in closing {}
+                    if ContinuousClock.now - opened > .seconds(30) { delay = 2 }
+                } catch CompanionError.notPaired {
+                    return
+                } catch {}
+                self?.playbackChanged { $0.fullPlayback = nil }
+                let pause = Task { [delay] in _ = try? await Task.sleep(for: .seconds(delay)) }
+                guard self?.adopt(pause) == true else { return pause.cancel() }
+                await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
+                delay = pause.isCancelled ? 2 : min(delay * 2, 15)
+            }
+        }
+        lock.withLock { if ended { task.cancel() } else { feedTask = task } }
+    }
+
+    private func adopt(_ feed: NowPlayingFeed) -> Bool {
+        lock.withLock {
+            if !ended { self.feed = feed }
+            return !ended
+        }
+    }
+
+    private func adopt(_ pause: Task<Void, Never>) -> Bool {
+        lock.withLock {
+            if !ended { feedPause = pause }
+            return !ended
+        }
+    }
+
+    private func stopFeed() {
+        let (feed, task) = lock.withLock {
+            ended = true
+            return (self.feed, feedTask)
+        }
+        task?.cancel()
+        feed?.close()
+    }
+
     // MARK: Events
 
     private func received(_ name: String, _ content: OPACK) {
@@ -184,6 +275,10 @@ public final class RemoteConnection: @unchecked Sendable {
         case "_iMC":
             if let flags = content["_mcF"]?.intValue { onEvent(.volumeControl(available: flags & 0x100 != 0)) }
         case "SystemStatus", "TVSystemStatus": powerChanged(content)
+        case "NowPlayingInfo":
+            guard let archive = content["NowPlayingInfoKey"]?.dataValue else { return }
+            let info = NowPlayingArchive.read(archive)
+            playbackChanged { $0.basicPlayback = info }
         case "_tiStarted": keyboardChanged(content)
         case "_tiStopped": keyboardChanged([:])
         default: break
@@ -192,6 +287,8 @@ public final class RemoteConnection: @unchecked Sendable {
 
     private func powerChanged(_ content: OPACK) {
         guard let state = content["state"]?.intValue, (1...4).contains(state) else { return }
+        // AirPlay may have been out of reach while the TV was asleep.
+        if state != 1 { lock.withLock { feedPause }?.cancel() }
         onEvent(.power(on: state != 1))
     }
 }

@@ -16,7 +16,7 @@ TVREMOTE_DEBUG_HOST=127.0.0.1:47990 TVREMOTE_DEBUG_TOUR="$OUT" "build/TV Remote 
 ( sleep 45; kill $APP 2>/dev/null ) & GUARD=$!
 STATUS=0; wait $APP || STATUS=$?
 kill $GUARD 2>/dev/null || true
-EXPECTED="up down left right select menu playPause down select right touch:1 touch:3 touch:4 select volume:0.0 client:connected volume:0.5 text:star:wars text:password sleep"
+EXPECTED="up down left right select menu playPause down select right touch:1 touch:3 touch:4 select volume:0.0 client:connected volume:0.5 text:star:wars text:password playPause touch:1 touch:3 touch:4 sleep"
 ACTUAL="$(sed -n '/client connected/,$p' "$OUT/tv.log" | sed -E '1d; s/^touch ([0-9]).*/touch:\1/; s/: /:/; s/ $//; s/ /:/g' | uniq | xargs)"
 if [[ $STATUS == 0 && "$ACTUAL" != "$EXPECTED" ]]; then
   printf 'MISMATCH\nexpected: %s\nactual:   %s\n' "$EXPECTED" "$ACTUAL"; STATUS=1
