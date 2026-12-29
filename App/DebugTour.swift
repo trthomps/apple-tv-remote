@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CompanionKit
+import MediaPlayer
 
 /// Walks the real panel through every state against fake-apple-tv, sending it key and mouse events
 /// and saving pictures. With TVREMOTE_DEBUG_FINGER, the right mouse button plays a finger on a touch screen.
@@ -146,6 +147,7 @@ struct DebugTour {
         tellTV("!song")
         await wait("song again") { model.nowPlaying?.isPlaying == true && model.artwork != nil }
         snapshot("11-song")
+        await macNowPlaying()
         // The touchpad gets taller when this ends, which mustn't move a finger that's on it.
         touch(.leftMouseDown, NSPoint(x: pad.midX, y: pad.midY))
         touch(.leftMouseDragged, NSPoint(x: pad.midX, y: pad.midY - 10))
@@ -160,6 +162,36 @@ struct DebugTour {
         snapshot("7-asleep")
         print("TOUR: done")
         NSApp.terminate(nil)
+    }
+
+    /// The Mac's own controls, which must keep up while the remote is closed.
+    private func macNowPlaying() async {
+        let center = MPNowPlayingInfoCenter.default()
+        func shows(_ state: MPNowPlayingPlaybackState) -> Bool {
+            center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == model.nowPlaying?.title && model.nowPlaying != nil && center.playbackState == state
+        }
+        guard center.nowPlayingInfo == nil else { return fail("nothing in the Mac's controls unless it's turned on") }
+        model.showsInNowPlaying = true
+        guard shows(.playing), center.nowPlayingInfo?[MPMediaItemPropertyArtwork] != nil else { return fail("the song in the Mac's controls") }
+        // Closed while the open remote was about to try again.
+        tellTV("!drop")
+        await wait("another lost connection") { model.phase == .connecting }
+        model.remoteHidden()
+        await wait("a connection after closing the remote") { model.phase == .connected && shows(.playing) }
+        tellTV("!drop")
+        await wait("the Mac's controls to be given back") { model.phase == .connecting && !model.macNowPlaying.isShowing }
+        await wait("a connection without the remote") { model.phase == .connected && shows(.playing) }
+        model.perform(.play)  // it's playing already
+        model.perform(.pause)
+        await wait("a pause from the Mac's controls") { shows(.paused) }
+        model.perform(.skip(10))
+        await pause(0.2)
+        model.perform(.play)
+        await wait("playing from the Mac's controls") { shows(.playing) }
+        model.remoteShown()
+        model.showsInNowPlaying = false
+        guard center.nowPlayingInfo == nil, !model.macNowPlaying.isShowing else { return fail("the Mac's controls to be let go") }
+        print("TOUR: the Mac's Now Playing controls followed the TV")
     }
 
     /// A finger landing while the mouse or trackpad is in the middle of something.

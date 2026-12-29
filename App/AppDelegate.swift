@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(item)
         }
         add("Keep Open When Clicking Elsewhere", #selector(togglePinned), on: Prefs.pinned)
+        add("Show in Now Playing", #selector(toggleNowPlaying), on: model.showsInNowPlaying)
         add("Open at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
         menu.addItem(.separator())
         let paired = model.selected.map { CredentialStore.isPaired($0.id) } ?? false
@@ -114,6 +115,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePinned() { Prefs.pinned.toggle() }
+
+    @objc private func toggleNowPlaying() { model.showsInNowPlaying.toggle() }
 
     @objc private func checkForUpdates() {
         if !Prefs.pinned { panel.hide() }  // it floats above the update window
