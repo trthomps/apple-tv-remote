@@ -84,6 +84,8 @@ The build signs with the first Developer ID or Apple Development certificate in 
 
 Pairing gives this Mac control of your Apple TV until you choose Forget. The keys are stored only in your login Keychain. The pairing code, including the SRP key exchange, was written for this project and hasn't had a security audit. Its big-number arithmetic isn't constant-time.
 
+The [security policy](SECURITY.md) says how to report a problem and how to check a download.
+
 ## How it works
 
 `Sources/CompanionKit` is a dependency-free Swift implementation of Apple's Companion protocol: OPACK serialization, HomeKit-style pairing (SRP, Ed25519, X25519) and ChaCha20-Poly1305 framing. What's playing comes from MediaRemote messages inside a remote-control-only AirPlay session with the same TV, which accepts the same pairing. Artwork comes from the TV too. The only thing the app contacts on the internet is GitHub, for updates. Speech for Siri goes over the Companion connection as Opus packets; that part was worked out from Apple's own frameworks. The protocol details come from the reverse-engineering work in [pyatv](https://github.com/postlund/pyatv).
@@ -118,7 +120,7 @@ If the app doesn't find or reach your Apple TV, also say what this prints. It sh
 "/Applications/TV Remote.app/Contents/MacOS/TVRemote" --probe
 ```
 
-Issues are public, so take out the names of your devices and anything else you don't want to share. For a security problem, don't post the details. Open an issue that only asks for a private way to send them.
+Issues are public, so take out the names of your devices and anything else you don't want to share. Report security problems privately, as the [security policy](SECURITY.md) describes.
 
 ## Contributing
 
