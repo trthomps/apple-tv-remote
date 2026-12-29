@@ -30,7 +30,6 @@ public final class FakeAppleTV: @unchecked Sendable {
     public struct State: Sendable {
         public var buttons: [String] = []
         public var touches: [Touch] = []
-        public var volume = 0.5
         public var text: String?
         public var secure = false
         public var launched: String?
@@ -357,7 +356,7 @@ private final class Client {
         case "_sessionStart": reply(["_sid": 0xFFFF_FFF0])  // large on purpose: must not overflow
         case "_tiStart": reply(tv.keyboardContent)
         case "_interest":
-            if content["_regEvents"] == .array(["_iMC"]) { event("_iMC", ["_mcF": 0x103]) }
+            break
         case "FetchCurrentNowPlayingInfoEvent":
             event("NowPlayingInfo", tv.nowPlayingContent)
             reply([:])
@@ -369,8 +368,6 @@ private final class Client {
             tv.note("touch \(touch.phase) \(touch.x),\(touch.y)")
         case "_mcc":
             switch content["_mcc"]?.intValue {
-            case 5: return reply(["_vol": .double(tv.state.volume)])
-            case 6: tv.state.volume = content["_vol"]?.doubleValue ?? 0; tv.note("volume \(tv.state.volume)")
             case 7: tv.state.skipped += content["_skpS"]?.doubleValue ?? 0; tv.note("skipped to \(tv.state.skipped)")
             default: break
             }

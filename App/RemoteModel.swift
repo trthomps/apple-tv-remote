@@ -22,8 +22,6 @@ final class RemoteModel {
     private(set) var phase: Phase = .searching
     private(set) var networkProblem: BrowsingProblem?
     private(set) var isAwake: Bool?
-    private(set) var canMute = false
-    private(set) var isMuted = false
     private(set) var apps: [TVApp] = []
     private(set) var nowPlaying: NowPlaying?
     private(set) var artwork: NSImage?
@@ -39,8 +37,6 @@ final class RemoteModel {
     @ObservationIgnored private var connection: RemoteConnection?
     @ObservationIgnored private var pairing: PairingAttempt?
     @ObservationIgnored private var browser: TVBrowser?
-    /// Volume before muting, by TV. Outlives connections, so a TV can be unmuted after reconnecting.
-    @ObservationIgnored private var volumeBeforeMute: [String: Double] = [:]
     /// The selected TV is standing in for the preferred one, which hasn't been found yet.
     @ObservationIgnored private var isStandIn = false
     @ObservationIgnored private var selectedIsMissing = false
@@ -200,7 +196,6 @@ final class RemoteModel {
                 phase = .connected
                 retries = 0
                 lastError = nil
-                checkMute()
                 if !visible { disconnectWhenIdle() }
                 Task { if let list = try? await opened.apps(), generation == self.generation { apps = list } }
             } catch {
@@ -232,8 +227,6 @@ final class RemoteModel {
         setNowPlaying(nil)
         keyboardActive = false
         keyboardSecure = false
-        canMute = false
-        isMuted = false
         setRemoteText("")
     }
 
@@ -270,9 +263,6 @@ final class RemoteModel {
         guard eventGeneration == generation else { return }
         switch event {
         case .power(let on): isAwake = on
-        case .volumeControl(let available):
-            canMute = available
-            checkMute()
         case .keyboardShown(let current, let secure):
             setRemoteText(current)
             keyboardSecure = secure
@@ -361,11 +351,11 @@ final class RemoteModel {
     func press(_ button: RemoteButton) {
         guard let connection else { return }
         if button == .siri {
-            noteUse(of: button)
+            noteUse()
             return siri.press(connection)
         }
         guard held.insert(button).inserted else { return }
-        noteUse(of: button)
+        noteUse()
         connection.button(button, down: true)
     }
 
@@ -383,14 +373,12 @@ final class RemoteModel {
     func tap(_ button: RemoteButton) {
         // Without a way to hold it, one activation starts talking and the next ends it.
         if button == .siri { return siri.isActive ? release(.siri) : press(.siri) }
-        noteUse(of: button)
+        noteUse()
         perform { try await $0.tap(button) }
     }
 
-    private func noteUse(of button: RemoteButton) {
-        isStandIn = false  // someone is using this TV, so don't switch away from it
-        if button == .volumeUp { isMuted = false }
-    }
+    /// Someone is using this TV, so don't switch away from it.
+    private func noteUse() { isStandIn = false }
 
     func touch(_ phase: TouchPhase, _ point: CGPoint) {
         isStandIn = false
@@ -407,32 +395,6 @@ final class RemoteModel {
         perform { [self] in
             try await $0.setPower(on: on)
             isAwake = on
-        }
-    }
-
-    /// If the TV was muted before this connection, finds out whether it still is.
-    private func checkMute() {
-        guard canMute, !isMuted, let id = selected?.id, volumeBeforeMute[id] != nil else { return }
-        perform { [self] in isMuted = try await $0.volume().map(Self.isSilent) ?? false }
-    }
-
-    private static func isSilent(_ level: Double) -> Bool { level < 0.005 }
-
-    /// There's no mute button in the protocol, so this drops the volume to zero and puts it back.
-    func toggleMute() {
-        guard let id = selected?.id else { return }
-        perform { [self] in
-            // Goes by the actual volume, which other remotes can change too.
-            guard let level = try await $0.volume() else { return }
-            if Self.isSilent(level) {
-                try await $0.setVolume(volumeBeforeMute[id] ?? 0.3)
-                volumeBeforeMute[id] = nil
-                isMuted = false
-            } else {
-                volumeBeforeMute[id] = level
-                try await $0.setVolume(0)
-                isMuted = true
-            }
         }
     }
 

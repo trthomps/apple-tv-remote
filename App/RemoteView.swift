@@ -117,14 +117,7 @@ private struct ControlsView: View {
                     hold(.menu, "chevron.backward", "Back")
                     // One button that changes its looks. Swapping buttons would lose the release of one that's down.
                     hold(.playPause, playPause.symbol, playPause.label)
-                    Button(action: model.toggleMute) {
-                        Image(systemName: model.isMuted ? "speaker.slash.fill" : "speaker.fill")
-                    }
-                    .buttonStyle(RoundButton())
-                    .disabled(!model.canMute)
-                    .opacity(model.canMute ? 1 : 0.4)
-                    .help(model.canMute ? "Mute" : "This TV's volume can only be stepped up and down")
-                    .accessibilityLabel(model.isMuted ? "Unmute" : "Mute")
+                    hold(.mute, "speaker.slash.fill", "Mute")
                 }
                 VStack(spacing: 12) {
                     hold(.home, "tv", "TV")

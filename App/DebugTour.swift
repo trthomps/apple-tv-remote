@@ -30,7 +30,7 @@ struct DebugTour {
         await wait("second prompt") { if case .enteringPIN(error: .some) = model.phase { true } else { false } }
         snapshot("3-wrong-code")
         model.submitPIN("1234")
-        await wait("connection") { model.phase == .connected && !model.apps.isEmpty && model.canMute }
+        await wait("connection") { model.phase == .connected && !model.apps.isEmpty }
         snapshot("4-connected")
 
         for code: UInt16 in [126, 125, 123, 124, 36, 53, 49] { key(code) }
@@ -53,14 +53,15 @@ struct DebugTour {
         mouse(.leftMouseDown, NSPoint(x: pad.midX, y: pad.midY))
         await pause(0.7)
         mouse(.leftMouseUp, NSPoint(x: pad.midX, y: pad.midY))
-        model.toggleMute()
-        await wait("mute") { model.isMuted }
-        // Unmuting has to work on a new connection too.
+        await pause(0.2)
+        key(46, .keyDown, characters: "m")
+        key(46, .keyUp, characters: "m")
+        await pause(0.2)
         tellTV("!drop")
         await wait("lost connection") { model.phase == .connecting }
-        await wait("still muted after reconnecting") { model.phase == .connected && model.isMuted }
-        model.toggleMute()
-        await wait("unmute") { !model.isMuted }
+        await wait("a new connection") { model.phase == .connected }
+        click(NSPoint(x: 93, y: 100))
+        await pause(0.2)
 
         tellTV("star ")
         await wait("keyboard") { model.keyboardActive }

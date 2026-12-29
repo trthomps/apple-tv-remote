@@ -53,9 +53,6 @@ final class SessionTests: XCTestCase {
         remote.touch(.moved, x: 1500, y: -20)
         remote.touch(.ended, x: 1500, y: -20)
         try await remote.skip(seconds: -10)
-        let volume = try await remote.volume()
-        XCTAssertEqual(volume, 0.5)
-        try await remote.setVolume(0.25)
         let apps = try await remote.apps()
         XCTAssertEqual(apps.map(\.name), ["Music", "Netflix", "Settings", "TV", "YouTube"])
         try await remote.launch(apps[1])
@@ -65,11 +62,8 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(state.buttons, ["select", "up", "sleep"])
         XCTAssertEqual(state.touches, [.init(phase: 1, x: 500, y: 500), .init(phase: 3, x: 1000, y: 0), .init(phase: 4, x: 1000, y: 0)])
         XCTAssertEqual(state.skipped, -10)
-        XCTAssertEqual(state.volume, 0.25)
         XCTAssertEqual(state.launched, "com.netflix.Netflix")
-        try await eventually("events") {
-            events.all.contains(.power(on: false)) && events.all.contains(.volumeControl(available: true))
-        }
+        try await eventually("events") { events.all.contains(.power(on: false)) }
         remote.close()
     }
 

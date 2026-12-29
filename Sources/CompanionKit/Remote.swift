@@ -1,9 +1,10 @@
 import Foundation
 import Network
 
+/// Numbered as in Apple's TVRemoteCore on macOS 27. pyatv has other names from 15 on, and no mute.
 public enum RemoteButton: UInt64, Sendable, CaseIterable {
     case up = 1, down, left, right, menu, select, home, volumeUp, volumeDown, siri
-    case screensaver, sleep, wake, playPause, channelUp, channelDown, guide, pageUp, pageDown
+    case screensaver, sleep, wake, playPause, pageUp, pageDown, guide, mute, power
 }
 
 public enum TouchPhase: UInt64, Sendable { case began = 1, moved = 3, ended = 4, click = 5 }
@@ -15,7 +16,6 @@ public struct TVApp: Identifiable, Hashable, Sendable {
 
 public enum RemoteEvent: Sendable, Equatable {
     case power(on: Bool)
-    case volumeControl(available: Bool)
     /// A text field gained focus on the TV. `secure` means it's for a password.
     case keyboardShown(text: String, secure: Bool = false)
     case keyboardHidden
@@ -109,7 +109,7 @@ public final class RemoteConnection: @unchecked Sendable {
         // Everything below is optional: older or newer tvOS versions may refuse or ignore some of it,
         // so nothing waits for the answers.
         send("TVRCSessionStart", ["ProtocolVersionKey": "1.2"])
-        for event in ["_iMC", "SystemStatus", "TVSystemStatus", "NowPlayingInfo"] {
+        for event in ["SystemStatus", "TVSystemStatus", "NowPlayingInfo"] {
             session.post(Self.message("_interest", type: 1, ["_regEvents": .array([.string(event)])]))
         }
         send("FetchCurrentNowPlayingInfoEvent", [:])  // answered with a NowPlayingInfo event
@@ -160,9 +160,6 @@ public final class RemoteConnection: @unchecked Sendable {
     }
 
     public func skip(seconds: Double) async throws { try await request("_mcc", ["_mcc": 7, "_skpS": .double(seconds)]) }
-    /// 0…1, or nil if the TV's volume can't be read.
-    public func volume() async throws -> Double? { try await request("_mcc", ["_mcc": 5])["_vol"]?.doubleValue }
-    public func setVolume(_ level: Double) async throws { try await request("_mcc", ["_mcc": 6, "_vol": .double(min(max(level, 0), 1))]) }
 
     public func apps() async throws -> [TVApp] {
         (try await request("FetchLaunchableApplicationsEvent", [:]).entries ?? []).compactMap {
@@ -311,8 +308,6 @@ public final class RemoteConnection: @unchecked Sendable {
 
     private func received(_ name: String, _ content: OPACK) {
         switch name {
-        case "_iMC":
-            if let flags = content["_mcF"]?.intValue { onEvent(.volumeControl(available: flags & 0x100 != 0)) }
         case "SystemStatus", "TVSystemStatus": powerChanged(content)
         case "NowPlayingInfo":
             guard let archive = content["NowPlayingInfoKey"]?.dataValue else { return }

@@ -137,13 +137,7 @@ final class RemotePanel: NSObject, NSWindowDelegate {
             panel.makeFirstResponder(nil)
             if event.keyCode == 53 { return false }
         }
-        guard let button = Self.button(for: event) else {
-            if !event.isARepeat, event.charactersIgnoringModifiers?.lowercased() == "m", model.canMute {
-                model.toggleMute()
-                return false
-            }
-            return true
-        }
+        guard let button = Self.button(for: event) else { return true }
         if !event.isARepeat {
             pressedKeys[event.keyCode] = button
             model.press(button)
@@ -164,6 +158,7 @@ final class RemotePanel: NSObject, NSWindowDelegate {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "h": .home
             case "s": .siri
+            case "m": .mute
             case "+", "=": .volumeUp
             case "-", "_": .volumeDown
             default: nil
