@@ -1,0 +1,128 @@
+import CompanionKit
+import FakeAppleTV
+import XCTest
+
+private final class Events: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [RemoteEvent] = []
+    func add(_ event: RemoteEvent) { lock.withLock { list.append(event) } }
+    var all: [RemoteEvent] { lock.withLock { list } }
+}
+
+final class SessionTests: XCTestCase {
+    private var tv: FakeAppleTV!
+    private let events = Events()
+    private let info = RemoteConnection.ClientInfo(installID: "0a1b2c3d4e5f", name: "Test Mac")
+
+    override func setUpWithError() throws { tv = try FakeAppleTV(pin: "0042") }
+    override func tearDown() { tv.stop() }
+
+    private func pair() async throws -> Credentials {
+        try await PairingAttempt.begin(endpoint: tv.endpoint).finish(pin: "0042", name: "Test Mac")
+    }
+
+    private func connect(_ credentials: Credentials) async throws -> RemoteConnection {
+        try await RemoteConnection.open(endpoint: tv.endpoint, credentials: credentials, client: info) { [events] in events.add($0) }
+    }
+
+    private func eventually(_ what: String, line: UInt = #line, _ check: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if check() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("never happened: \(what)", line: line)
+    }
+
+    private func expectError(_ expected: CompanionError, line: UInt = #line, _ body: () async throws -> Void) async {
+        do {
+            try await body()
+            XCTFail("expected \(expected)", line: line)
+        } catch { XCTAssertEqual(error as? CompanionError, expected, line: line) }
+    }
+
+    func testPairConnectAndControl() async throws {
+        let remote = try await connect(pair())
+        XCTAssertEqual(tv.snapshot.clientName, "Test Mac")
+
+        try await remote.tap(.select)
+        remote.button(.up, down: true)
+        remote.button(.up, down: false)
+        remote.touch(.began, x: 500, y: 500)
+        remote.touch(.moved, x: 1500, y: -20)
+        remote.touch(.ended, x: 1500, y: -20)
+        try await remote.skip(seconds: -10)
+        let volume = try await remote.volume()
+        XCTAssertEqual(volume, 0.5)
+        try await remote.setVolume(0.25)
+        let apps = try await remote.apps()
+        XCTAssertEqual(apps.map(\.name), ["Music", "Netflix", "Settings", "TV", "YouTube"])
+        try await remote.launch(apps[1])
+        try await remote.setPower(on: false)
+
+        let state = tv.snapshot
+        XCTAssertEqual(state.buttons, ["select", "up", "sleep"])
+        XCTAssertEqual(state.touches, [.init(phase: 1, x: 500, y: 500), .init(phase: 3, x: 1000, y: 0), .init(phase: 4, x: 1000, y: 0)])
+        XCTAssertEqual(state.skipped, -10)
+        XCTAssertEqual(state.volume, 0.25)
+        XCTAssertEqual(state.launched, "com.netflix.Netflix")
+        try await eventually("events") {
+            events.all.contains(.power(on: false)) && events.all.contains(.volumeControl(available: true))
+        }
+        remote.close()
+    }
+
+    func testTyping() async throws {
+        let remote = try await connect(pair())
+        remote.replaceText("", with: "ignored: nothing is focused")
+        tv.setKeyboard("st")
+        try await eventually("keyboard") { events.all.contains(.keyboardShown(text: "st")) }
+        remote.replaceText("st", with: "star")
+        remote.replaceText("star", with: "stár")
+        remote.replaceText("stár", with: "stár 🍿")
+        try await eventually("text") { tv.snapshot.text == "stár 🍿" }
+        // "e" + a combining accent is one grapheme, so this isn't a plain append.
+        remote.replaceText("stár 🍿", with: "e")
+        remote.replaceText("e", with: "e\u{301}")
+        try await eventually("combining text") { tv.snapshot.text == "e\u{301}" }
+        remote.replaceText("e\u{301}", with: "")
+        try await eventually("cleared") { tv.snapshot.text == "" }
+        tv.setKeyboard(nil)
+        try await eventually("keyboard hidden") { events.all.last == .keyboardHidden }
+        remote.close()
+    }
+
+    func testWrongPINThenRight() async throws {
+        await expectError(.wrongPIN) { _ = try await PairingAttempt.begin(endpoint: tv.endpoint).finish(pin: "9999", name: "x") }
+        try await connect(pair()).close()
+    }
+
+    func testForgottenByTV() async throws {
+        let credentials = try await pair()
+        tv.forgetClients()
+        await expectError(.notPaired) { _ = try await connect(credentials) }
+    }
+
+    func testWrongDeviceIsRejected() async throws {
+        let credentials = try await pair()
+        let other = try FakeAppleTV()
+        defer { other.stop() }
+        await expectError(.notPaired) {
+            _ = try await RemoteConnection.open(endpoint: other.endpoint, credentials: credentials, client: info) { _ in }
+        }
+    }
+
+    func testReportsLostConnection() async throws {
+        let remote = try await connect(pair())
+        tv.stop()
+        try await eventually("closed event") { events.all.contains { if case .closed = $0 { true } else { false } } }
+        do { try await remote.tap(.up); XCTFail("tap should fail") } catch {}
+    }
+
+    func testProbe() async throws {
+        let session = CompanionSession(endpoint: tv.endpoint)
+        try await session.open()
+        let id = try await session.probe()
+        XCTAssertNotNil(UUID(uuidString: id))
+        session.close()
+    }
+}

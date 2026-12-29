@@ -1,0 +1,49 @@
+name: TVRemote
+options:
+  bundleIdPrefix: io.github.trthomps
+  deploymentTarget:
+    macOS: "26.0"   # the first macOS with third-party Control Center controls
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: NO
+    # scripts/build-app.sh signs the finished bundle.
+    CODE_SIGNING_ALLOWED: NO
+
+packages:
+  CompanionKit:
+    path: .
+
+targets:
+  TVRemote:
+    type: application
+    platform: macOS
+    sources: [App, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.trthomps.tv-remote
+        INFOPLIST_FILE: App/Info.plist
+    dependencies:
+      - package: CompanionKit
+      - target: TVRemoteControls
+
+  TVRemoteControls:
+    type: app-extension
+    platform: macOS
+    sources: [Controls, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.trthomps.tv-remote.controls
+        INFOPLIST_FILE: Controls/Info.plist
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+
+schemes:
+  TVRemote:
+    build:
+      targets:
+        TVRemote: all

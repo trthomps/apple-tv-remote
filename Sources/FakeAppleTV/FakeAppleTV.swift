@@ -1,0 +1,301 @@
+import CompanionKit
+import CryptoKit
+import Foundation
+import Network
+
+/// The Apple TV's side of the Companion protocol, on loopback only. For tests and UI work.
+public final class FakeAppleTV: @unchecked Sendable {
+    public struct Touch: Equatable, Sendable {
+        public var phase, x, y: UInt64
+        public init(phase: UInt64, x: UInt64, y: UInt64) { self.phase = phase; self.x = x; self.y = y }
+    }
+
+    public let pin: String
+    public private(set) var port: UInt16 = 0
+    private let queue = DispatchQueue(label: "fake-tv")
+    private let listener: NWListener
+    fileprivate let identity = Curve25519.Signing.PrivateKey()
+    fileprivate let deviceID = Data(UUID().uuidString.utf8)
+    fileprivate var pairedClients: [Data: Data] = [:]
+    private var clients: [Client] = []
+    private let log: (@Sendable (String) -> Void)?
+
+    // Touched on `queue` only; read through `snapshot`.
+    fileprivate var state = State()
+    public struct State: Sendable {
+        public var buttons: [String] = []
+        public var touches: [Touch] = []
+        public var volume = 0.5
+        public var text: String?
+        public var launched: String?
+        public var skipped = 0.0
+        public var awake = true
+        public var clientName: String?
+    }
+    public var snapshot: State { queue.sync { state } }
+
+    public var endpoint: NWEndpoint { .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!) }
+
+    public init(pin: String = "1234", port: UInt16 = 0, log: (@Sendable (String) -> Void)? = nil) throws {
+        self.pin = pin
+        self.log = log
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port) ?? .any)
+        listener = try NWListener(using: parameters)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            let client = Client(tv: self, connection: connection)
+            self.clients.append(client)
+            client.start(self.queue)
+        }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + 5) == .success, let bound = listener.port else { throw CompanionError.timedOut }
+        self.port = bound.rawValue
+    }
+
+    public func stop() {
+        listener.cancel()
+        queue.sync { clients.forEach { $0.connection.cancel() } }
+    }
+
+    public func forgetClients() { queue.sync { pairedClients = [:] } }
+
+    /// Focuses a text field containing `text`, or dismisses the keyboard.
+    public func setKeyboard(_ text: String?) {
+        queue.sync {
+            state.text = text
+            clients.forEach { $0.event(text == nil ? "_tiStopped" : "_tiStarted", keyboardContent) }
+        }
+    }
+
+    public func setAwake(_ awake: Bool) { queue.sync { changeAwake(awake) } }
+
+    fileprivate func changeAwake(_ awake: Bool) {
+        state.awake = awake
+        clients.forEach { $0.event("TVSystemStatus", ["state": awake ? 3 : 1]) }
+    }
+
+    fileprivate static let keyboardSession = Data("0123456789abcdef".utf8)
+    fileprivate var keyboardContent: OPACK {
+        guard let text = state.text else { return [:] }
+        let archive = BPlist.dict([
+            "$version": .int(100_000), "$archiver": .string("RTIKeyedArchiver"),
+            "$top": .dict(["sessionUUID": .uid(1), "documentState": .uid(2)]),
+            "$objects": .array([.string("$null"), .data(Self.keyboardSession), .dict(["docSt": .uid(3)]),
+                                .dict(["contextBeforeInput": .uid(4)]), .string(text)]),
+        ])
+        return ["_tiD": .data(archive.encoded())]
+    }
+
+    fileprivate func note(_ line: String) { log?(line) }
+}
+
+private final class Client {
+    unowned let tv: FakeAppleTV
+    let connection: NWConnection
+    var codec = FrameCodec()
+    var encrypted = false
+    var held: Set<UInt64> = []
+
+    // Pairing state
+    let salt = SymmetricKey(size: .bits128).bytes
+    let secret = SymmetricKey(size: .bits256).bytes
+    var srpPublic = Data(), srpKey = Data(), shared = Data(), clientEphemeral = Data()
+    let ephemeral = Curve25519.KeyAgreement.PrivateKey()
+
+    init(tv: FakeAppleTV, connection: NWConnection) { self.tv = tv; self.connection = connection }
+
+    func start(_ queue: DispatchQueue) {
+        connection.start(queue: queue)
+        receive()
+    }
+
+    private func receive() {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+            guard let self else { return }
+            if let data {
+                self.codec.append(data)
+                do {
+                    while let (type, payload) = try self.codec.next() { try self.handle(type, OPACK(decoding: payload)) }
+                } catch {
+                    self.tv.note("dropping client: \(error)")
+                    return self.connection.cancel()
+                }
+            }
+            if done || error != nil { return self.connection.cancel() }
+            self.receive()
+        }
+    }
+
+    private func send(_ type: FrameType, _ message: OPACK) {
+        guard let data = try? codec.encode(type, message.encoded()) else { return }
+        connection.send(content: data, completion: .idempotent)
+    }
+
+    func event(_ name: String, _ content: OPACK) {
+        guard encrypted else { return }
+        send(.encrypted, ["_i": .string(name), "_x": 1234, "_t": 1, "_c": content])
+    }
+
+    private func handle(_ type: UInt8, _ message: OPACK) throws {
+        guard let type = FrameType(rawValue: type) else { return }
+        if type == .encrypted {
+            guard encrypted else { throw CompanionError.notPaired }
+            return command(message)
+        }
+        let tlv = try TLV8(decoding: message["_pd"]?.dataValue ?? Data())
+        let step = tlv[.state]?.first ?? 0
+        let reply: TLV8
+        switch (type, step) {
+        case (.pairSetupStart, 1): reply = setup1()
+        case (.pairSetupNext, 3): reply = setup3(tlv)
+        case (.pairSetupNext, 5): reply = try setup5(tlv)
+        case (.pairVerifyStart, 1): reply = try verify1(tlv)
+        case (.pairVerifyNext, 3): return try verify3(tlv)
+        default: throw CompanionError.malformed("step \(step)")
+        }
+        send(type == .pairVerifyStart ? .pairVerifyNext : .pairSetupNext, ["_pd": .data(reply.encoded())])
+    }
+
+    // MARK: Pair-setup
+
+    private var verifier: Field3072 { SRP.generator.power(SRP.passwordHash(salt: salt, pin: tv.pin)) }
+
+    private func setup1() -> TLV8 {
+        tv.note("PAIRING CODE: \(tv.pin)")
+        srpPublic = (SRP.multiplier * verifier + SRP.generator.power(secret)).data
+        return TLV8([(.state, Data([2])), (.salt, salt), (.publicKey, srpPublic)])
+    }
+
+    private func setup3(_ tlv: TLV8) -> TLV8 {
+        let clientPublic = tlv[.publicKey] ?? Data()
+        guard let A = Field3072(clientPublic), !A.isZero else { return TLV8([(.state, Data([4])), (.error, Data([2]))]) }
+        let u = SRP.hash(clientPublic, srpPublic)
+        srpKey = SRP.hash((A * verifier.power(u)).power(secret).data)
+        let expected = SRP.clientProof(salt: salt, clientPublic: clientPublic, serverPublic: srpPublic, key: srpKey)
+        guard tlv[.proof] == expected else { return TLV8([(.state, Data([4])), (.error, Data([2]))]) }
+        return TLV8([(.state, Data([4])), (.proof, SRP.hash(clientPublic, expected, srpKey))])
+    }
+
+    private func setup5(_ tlv: TLV8) throws -> TLV8 {
+        let key = PairingCrypto.derive(srpKey, salt: "Pair-Setup-Encrypt-Salt", info: "Pair-Setup-Encrypt-Info")
+        let info = try PairingCrypto.open(tlv[.encryptedData] ?? Data(), key, "PS-Msg05")
+        guard let id = info[.identifier], let publicKey = info[.publicKey], let signature = info[.signature] else {
+            throw CompanionError.malformed("M5")
+        }
+        let signed = PairingCrypto.derive(srpKey, salt: "Pair-Setup-Controller-Sign-Salt", info: "Pair-Setup-Controller-Sign-Info").bytes
+        guard try Curve25519.Signing.PublicKey(rawRepresentation: publicKey).isValidSignature(signature, for: signed + id + publicKey) else {
+            return TLV8([(.state, Data([6])), (.error, Data([2]))])
+        }
+        tv.pairedClients[id] = publicKey
+        let ours = tv.identity.publicKey.rawRepresentation
+        let accessory = PairingCrypto.derive(srpKey, salt: "Pair-Setup-Accessory-Sign-Salt", info: "Pair-Setup-Accessory-Sign-Info").bytes
+        let answer = TLV8([(.identifier, tv.deviceID), (.publicKey, ours),
+                           (.signature, try tv.identity.signature(for: accessory + tv.deviceID + ours))])
+        return TLV8([(.state, Data([6])), (.encryptedData, try PairingCrypto.seal(answer, key, "PS-Msg06"))])
+    }
+
+    // MARK: Pair-verify
+
+    private var verifyKey: SymmetricKey {
+        PairingCrypto.derive(shared, salt: "Pair-Verify-Encrypt-Salt", info: "Pair-Verify-Encrypt-Info")
+    }
+
+    private func verify1(_ tlv: TLV8) throws -> TLV8 {
+        clientEphemeral = tlv[.publicKey] ?? Data()
+        shared = try ephemeral.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: clientEphemeral)).withUnsafeBytes { Data($0) }
+        let ours = ephemeral.publicKey.rawRepresentation
+        let answer = TLV8([(.identifier, tv.deviceID),
+                           (.signature, try tv.identity.signature(for: ours + tv.deviceID + clientEphemeral))])
+        return TLV8([(.state, Data([2])), (.publicKey, ours), (.encryptedData, try PairingCrypto.seal(answer, verifyKey, "PV-Msg02"))])
+    }
+
+    private func verify3(_ tlv: TLV8) throws {
+        let info = try PairingCrypto.open(tlv[.encryptedData] ?? Data(), verifyKey, "PV-Msg03")
+        guard let id = info[.identifier], let signature = info[.signature], let key = tv.pairedClients[id],
+              try Curve25519.Signing.PublicKey(rawRepresentation: key)
+                .isValidSignature(signature, for: clientEphemeral + id + ephemeral.publicKey.rawRepresentation) else {
+            return send(.pairVerifyNext, ["_pd": .data(TLV8([(.state, Data([4])), (.error, Data([2]))]).encoded())])
+        }
+        send(.pairVerifyNext, ["_pd": .data(TLV8([(.state, Data([4]))]).encoded())])
+        let theirs = PairingCrypto.sessionKeys(shared)
+        codec.enableEncryption(SessionKeys(output: theirs.input, input: theirs.output))
+        encrypted = true
+        tv.note("client connected")
+        // Real devices can push events immediately; make sure the client copes.
+        event("SystemStatus", ["state": .int(tv.state.awake ? 3 : 1)])
+    }
+
+    // MARK: Commands
+
+    private func command(_ message: OPACK) {
+        let name = message["_i"]?.stringValue ?? "", content = message["_c"] ?? [:]
+        let isRequest = message["_t"]?.intValue == 2
+        func reply(_ body: OPACK) {
+            guard isRequest else { return }
+            send(.encrypted, ["_i": .string(name), "_x": message["_x"] ?? 0, "_t": 3, "_c": body])
+        }
+        func refuse(_ why: String) {
+            send(.encrypted, ["_i": .string(name), "_x": message["_x"] ?? 0, "_t": 3, "_em": .string(why)])
+        }
+        switch name {
+        case "_systemInfo":
+            tv.state.clientName = content["name"]?.stringValue
+            reply([:])
+        case "_touchStart", "_touchStop", "_tiStop", "_sessionStop", "TVRCSessionStart": reply([:])
+        case "_sessionStart": reply(["_sid": 0xFFFF_FFF0])  // large on purpose: must not overflow
+        case "_tiStart": reply(tv.keyboardContent)
+        case "_interest":
+            if content["_regEvents"] == .array(["_iMC"]) { event("_iMC", ["_mcF": 0x103]) }
+        case "FetchAttentionState": reply(["state": .int(tv.state.awake ? 3 : 1)])
+        case "_hidC": button(content, reply: { reply([:]) }, refuse: refuse)
+        case "_hidT":
+            let touch = FakeAppleTV.Touch(phase: content["_tPh"]?.intValue ?? 0, x: content["_cx"]?.intValue ?? 0, y: content["_cy"]?.intValue ?? 0)
+            tv.state.touches.append(touch)
+            tv.note("touch \(touch.phase) \(touch.x),\(touch.y)")
+        case "_mcc":
+            switch content["_mcc"]?.intValue {
+            case 5: return reply(["_vol": .double(tv.state.volume)])
+            case 6: tv.state.volume = content["_vol"]?.doubleValue ?? 0; tv.note("volume \(tv.state.volume)")
+            case 7: tv.state.skipped += content["_skpS"]?.doubleValue ?? 0; tv.note("skipped to \(tv.state.skipped)")
+            default: break
+            }
+            reply([:])
+        case "FetchLaunchableApplicationsEvent":
+            reply(["com.apple.TVWatchList": "TV", "com.apple.TVMusic": "Music", "com.apple.TVSettings": "Settings",
+                   "com.netflix.Netflix": "Netflix", "com.google.ios.youtube": "YouTube"])
+        case "_launchApp":
+            tv.state.launched = content["_bundleID"]?.stringValue
+            tv.note("launch \(tv.state.launched ?? "?")")
+            reply([:])
+        case "_tiC":
+            guard let archive = content["_tiD"]?.dataValue.flatMap(BPlist.init(decoding:)),
+                  archive.archived("textOperations", "targetSessionUUID", "NS.uuidbytes")?.dataValue == FakeAppleTV.keyboardSession else { return }
+            if archive.archived("textOperations", "textToAssert")?.stringValue == "" { tv.state.text = "" }
+            if let text = archive.archived("textOperations", "keyboardOutput", "insertionText")?.stringValue { tv.state.text? += text }
+            tv.note("text: \(tv.state.text ?? "-")")
+        default: refuse("No request handler")
+        }
+    }
+
+    private func button(_ content: OPACK, reply: () -> Void, refuse: (String) -> Void) {
+        guard let code = content["_hidC"]?.intValue, let button = RemoteButton(rawValue: code) else { return refuse("bad button") }
+        if button == .sleep || button == .wake {
+            tv.state.buttons.append("\(button)")
+            tv.note("\(button)")
+            reply()
+            return tv.changeAwake(button == .wake)
+        }
+        if content["_hBtS"]?.intValue == 1 {
+            held.insert(code)
+        } else {
+            guard held.remove(code) != nil else { return refuse("Missing button DOWN") }
+            tv.state.buttons.append("\(button)")
+            tv.note("\(button)")
+        }
+        reply()
+    }
+}

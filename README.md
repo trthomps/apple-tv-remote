@@ -1,0 +1,54 @@
+# TV Remote
+
+An Apple TV remote for the Mac that opens from Control Center or the menu bar, like the one on iPhone.
+
+<img src="docs/remote.png" width="264" alt="The remote: touchpad, Back, TV, play/pause, mute and volume">
+
+## Install
+
+Requires macOS 26+, Xcode 26+ and [xcodegen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+
+```sh
+make install      # builds "TV Remote.app", moves it to ~/Applications, launches it
+```
+
+The build signs with the first Developer ID or Apple Development certificate in your keychain. Set `SIGN_IDENTITY` to pick another.
+
+1. Allow local network access when macOS asks.
+2. Click **Pair** and type the code the Apple TV shows. The pairing is stored in your login Keychain.
+3. Open Control Center, click **Edit Controls**, search for **TV Remote** and add it. There's also an **Apple TV Play/Pause** control that doesn't open anything.
+
+## Using it
+
+| | Trackpad or mouse | Keyboard |
+|---|---|---|
+| Swipe | Drag, or two-finger scroll | |
+| Move one step | Click near an edge, or a wheel notch | Arrow keys |
+| Select | Click (hold for a long press) | Return |
+| Back | ‹ | Esc or Delete |
+| Home (TV button) | Hold for the TV's Control Center | H |
+| Play/pause | | Space |
+| Volume, mute | | + and −, M |
+| Close the remote | Click elsewhere, or the menu bar icon | ⌘W |
+
+- When a text field is focused on the TV, a field appears in the remote and what you type goes straight to the TV.
+- The grid button lists the TV's apps. The power button sleeps and wakes it.
+- **⋯** (or right-clicking the menu bar icon) has Keep Open, Open at Login and Forget.
+
+## Limitations
+
+- **No Siri.** Voice needs an audio stream this app doesn't implement.
+- **No artwork or track names.** Those come from a separate protocol (AirPlay/MRP).
+- **Mute works only when the Apple TV can set the volume itself**, such as with HomePods or AirPods. It's done by setting the volume to zero. With HDMI-CEC or infrared there are only volume steps.
+- Apple doesn't document the protocol, so a tvOS update could break it.
+
+## How it works
+
+`Sources/CompanionKit` is a dependency-free Swift implementation of Apple's Companion protocol: OPACK serialization, HomeKit-style pairing (SRP, Ed25519, X25519) and ChaCha20-Poly1305 framing. The protocol details come from the reverse-engineering work in [pyatv](https://github.com/postlund/pyatv).
+
+```sh
+make test       # unit tests, plus pairing and control against a fake Apple TV on loopback
+make ui-tour    # drives the real app through every screen against the fake one
+make fake       # just the fake Apple TV
+make probe      # checks that your real Apple TVs answer; shows nothing on them
+```
