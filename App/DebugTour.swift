@@ -3,7 +3,8 @@ import AVFoundation
 import CompanionKit
 
 /// Walks the real panel through every state against fake-apple-tv, sending it key and mouse events
-/// and saving pictures. Runs only when TVREMOTE_DEBUG_TOUR names a folder (see scripts/ui-tour.sh).
+/// and saving pictures. With TVREMOTE_DEBUG_FINGER, the mouse goes through the code for touch screens.
+/// Runs only when TVREMOTE_DEBUG_TOUR names a folder (see scripts/ui-tour.sh).
 @MainActor
 struct DebugTour {
     let model: RemoteModel
@@ -83,6 +84,9 @@ struct DebugTour {
         tellTV("!show")
         await wait("show") { model.nowPlaying?.title == "The Lighthouse" && model.nowPlaying?.appName != nil && model.artwork != nil }
         snapshot("9-show")
+        // Next to the small symbols, where a finger may well land.
+        click(NSPoint(x: window.frame.width / 2 + 56 + 16, y: 36 + 14))
+        await pause(0.2)
         // Too short to say anything, so the TV shouldn't notice.
         let siriButton = NSPoint(x: window.frame.width / 2, y: 36)
         click(siriButton)
@@ -150,7 +154,7 @@ struct DebugTour {
         mouse(.leftMouseDragged, NSPoint(x: pad.midX, y: pad.midY - 10))
         mouse(.leftMouseUp, NSPoint(x: pad.midX, y: pad.midY - 10))
         await pause(0.1)
-        model.togglePower()
+        click(NSPoint(x: window.frame.width - 16 - 14 - 22 - 7 - 14, y: window.frame.height - 27 - 14))
         await wait("sleep") { model.isAwake == false }
         snapshot("7-asleep")
         print("TOUR: done")

@@ -44,25 +44,30 @@ struct RemoteView: View {
             .disabled(model.devices.isEmpty)
 
             Spacer(minLength: 0)
-            if model.phase == .connected {
-                Menu {
-                    ForEach(model.apps) { app in Button(app.name) { model.launch(app) } }
-                } label: { Image(systemName: "square.grid.2x2.fill") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .disabled(model.apps.isEmpty)
-                    .help("Open an app")
-                    .accessibilityLabel("Apps")
-                Button(action: model.togglePower) {
-                    Image(systemName: "power").foregroundStyle(model.isAwake == true ? .green : Color.secondary)
+            HStack(spacing: 22) {
+                if model.phase == .connected {
+                    Menu {
+                        ForEach(model.apps) { app in Button(app.name) { model.launch(app) } }
+                    } label: { Image(systemName: "square.grid.2x2.fill").fingerSizedLabel() }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                        .fingerSizedButton()
+                        .disabled(model.apps.isEmpty)
+                        .help("Open an app")
+                        .accessibilityLabel("Apps")
+                    Button(action: model.togglePower) {
+                        Image(systemName: "power").foregroundStyle(model.isAwake == true ? .green : Color.secondary).fingerSizedLabel()
+                    }
+                    .buttonStyle(.plain)
+                    .fingerSizedButton()
+                    .help(model.isAwake == true ? "Sleep" : "Wake")
+                    .accessibilityLabel(model.isAwake == true ? "Put Apple TV to sleep" : "Wake Apple TV")
                 }
-                .buttonStyle(.plain)
-                .help(model.isAwake == true ? "Sleep" : "Wake")
-                .accessibilityLabel(model.isAwake == true ? "Put Apple TV to sleep" : "Wake Apple TV")
+                Button(action: openMenu) { Image(systemName: "ellipsis").fingerSizedLabel() }
+                    .buttonStyle(.plain)
+                    .fingerSizedButton()
+                    .help("Options")
+                    .accessibilityLabel("Options")
             }
-            Button(action: openMenu) { Image(systemName: "ellipsis") }
-                .buttonStyle(.plain)
-                .help("Options")
-                .accessibilityLabel("Options")
         }
         .frame(height: 22)
     }
@@ -74,6 +79,16 @@ struct RemoteView: View {
         }
         .frame(maxHeight: .infinity)
     }
+}
+
+private extension View {
+    /// Makes a button with a small symbol easy to hit with a finger. For its label; the button itself
+    /// needs `fingerSizedButton`, or it would take up more room.
+    func fingerSizedLabel() -> some View {
+        frame(minWidth: 14, minHeight: 14).padding(11).contentShape(.rect)
+    }
+
+    func fingerSizedButton() -> some View { padding(-11) }
 }
 
 // MARK: - Remote
@@ -177,8 +192,9 @@ private struct ControlsView: View {
     }
 
     private func skip(_ seconds: Double, _ symbol: String, _ label: String) -> some View {
-        Button { model.skip(seconds) } label: { Image(systemName: symbol).font(.system(size: 17)) }
+        Button { model.skip(seconds) } label: { Image(systemName: symbol).font(.system(size: 17)).fingerSizedLabel() }
             .buttonStyle(.plain)
+            .fingerSizedButton()
             .foregroundStyle(.white.opacity(0.75))
             .help(label)
             .accessibilityLabel(label)

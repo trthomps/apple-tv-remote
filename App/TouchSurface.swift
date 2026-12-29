@@ -23,19 +23,49 @@ struct TouchSurface: NSViewRepresentable {
     func updateNSView(_ view: TouchSurfaceView, context: Context) {}
 }
 
+/// Follows a finger on a touch screen from the moment it lands. Without one, macOS turns touches into mouse
+/// events for the view, where a swipe is a scroll and holding still is a right-click.
+final class FingerRecognizer: NSPressGestureRecognizer {
+    /// The UI tour can't make touches, so it has the mouse play the finger.
+    static let isMouse = ProcessInfo.processInfo.environment["TVREMOTE_DEBUG_FINGER"] != nil
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        allowedTouchTypes = .direct
+        buttonMask = Self.isMouse ? 1 : 0  // 0 leaves the mouse to the view's own methods
+        minimumPressDuration = 0
+        allowableMovement = .greatestFiniteMagnitude
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Whether the view should ignore the mouse and trackpad.
+    var hasControl: Bool { Self.isMouse || state == .began || state == .changed }
+}
+
 final class TouchSurfaceView: NSView {
     weak var model: RemoteModel?
     var onFinger: ((CGPoint?) -> Void)?
 
     private enum Gesture { case idle, pressed(at: CGPoint), dragging, holding }
     private var gesture = Gesture.idle
-    /// The touchpad's size when the mouse went down. It can change during a drag, which mustn't look like movement.
+    /// How far to move before it's a drag. Fingers are less steady than pointers.
+    private var slop: CGFloat = 5
+    private lazy var finger = FingerRecognizer(target: self, action: #selector(fingerChanged))
+    /// The touchpad's size when the mouse or finger went down. It can change during a drag, which mustn't look like movement.
     private var gestureSize: CGSize?
     private var holdTimer: Timer?
     private var swipe: Swipe?
     private var lastWheelStep = Date.distantPast
     private var lastWheelEvent = Date.distantPast
     private var wheelTravel = CGVector.zero
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addGestureRecognizer(finger)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -61,10 +91,35 @@ final class TouchSurfaceView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if !finger.hasControl { begin(at: location(event), slop: 5) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if !finger.hasControl { move(to: location(event)) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if !finger.hasControl { end(at: location(event)) }
+    }
+
+    @objc private func fingerChanged() {
+        let point = finger.location(in: self)
+        switch finger.state {
+        case .began: begin(at: point, slop: 8)
+        case .changed: move(to: point)
+        case .ended: end(at: point)
+        case .cancelled, .failed: end(at: point, cancelled: true)
+        default: break
+        }
+    }
+
+    private func begin(at point: CGPoint, slop: CGFloat) {
         window?.makeFirstResponder(nil)
-        gesture = .pressed(at: location(event))
+        holdTimer?.invalidate()
+        self.slop = slop
+        gesture = .pressed(at: point)
         gestureSize = bounds.size
-        show(scaled(location(event)))
+        show(scaled(point))
         holdTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, case .pressed = self.gesture else { return }
@@ -74,9 +129,8 @@ final class TouchSurfaceView: NSView {
         }
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        let point = location(event)
-        if case .pressed(let start) = gesture, hypot(point.x - start.x, point.y - start.y) > 5 {
+    private func move(to point: CGPoint) {
+        if case .pressed(let start) = gesture, hypot(point.x - start.x, point.y - start.y) > slop {
             holdTimer?.invalidate()
             gesture = .dragging
             model?.touch(.began, scaled(start))
@@ -87,11 +141,11 @@ final class TouchSurfaceView: NSView {
         }
     }
 
-    override func mouseUp(with event: NSEvent) {
+    /// macOS cancels a touch when it turns out to belong to something else, such as a system gesture.
+    private func end(at point: CGPoint, cancelled: Bool = false) {
         holdTimer?.invalidate()
-        let point = location(event)
         switch gesture {
-        case .pressed: model?.tap(button(at: point))
+        case .pressed: if !cancelled { model?.tap(button(at: point)) }
         case .dragging: model?.touch(.ended, scaled(point))
         case .holding: model?.release(.select)
         case .idle: break
@@ -113,6 +167,7 @@ final class TouchSurfaceView: NSView {
     // MARK: Two-finger swipes and mouse wheels
 
     override func scrollWheel(with event: NSEvent) {
+        guard !finger.hasControl else { return }
         // Only trackpads and touch mice report phases. Wheels never do, however finely they scroll.
         guard !event.phase.isEmpty || !event.momentumPhase.isEmpty else { return wheel(event) }
         guard event.momentumPhase.isEmpty else { return }  // tvOS adds its own momentum
@@ -146,7 +201,7 @@ final class TouchSurfaceView: NSView {
     }
 }
 
-/// Reports when the mouse button goes down on it and when it comes up again, wherever the pointer is by then.
+/// Reports when the mouse button or a finger goes down on it and when it comes up again, wherever it is by then.
 struct HoldSurface: NSViewRepresentable {
     let onChange: (Bool) -> Void
 
@@ -156,10 +211,26 @@ struct HoldSurface: NSViewRepresentable {
 
 final class HoldSurfaceView: NSView {
     var onChange: ((Bool) -> Void)?
+    private lazy var finger = FingerRecognizer(target: self, action: #selector(fingerChanged))
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addGestureRecognizer(finger)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func fingerChanged() {
+        switch finger.state {
+        case .began: onChange?(true)
+        case .ended, .cancelled, .failed: onChange?(false)
+        default: break
+        }
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
-    override func mouseDown(with event: NSEvent) { onChange?(true) }
-    override func mouseUp(with event: NSEvent) { onChange?(false) }
+    override func mouseDown(with event: NSEvent) { if !finger.hasControl { onChange?(true) } }
+    override func mouseUp(with event: NSEvent) { if !finger.hasControl { onChange?(false) } }
     override func viewWillMove(toWindow window: NSWindow?) { if window == nil { onChange?(false) } }
 }

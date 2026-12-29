@@ -36,6 +36,7 @@ The build signs with the first Developer ID or Apple Development certificate in 
 - Siri answers on the TV. The first time, macOS asks whether TV Remote may use the microphone. Hold the button, and talk once the remote says “Listening…”. It listens only until you let go, and what you say goes to the TV, which handles it like anything said into its own remote.
 - When a text field is focused on the TV, a field appears in the remote and what you type goes straight to the TV. Passwords are hidden as you type.
 - The grid button lists the TV's apps. The power button sleeps and wakes it.
+- On a Mac with a touch screen, a finger works like the trackpad: swipe, tap or hold on the touchpad, and hold the microphone button for Siri.
 - **⋯** (or right-clicking the menu bar icon) has Keep Open, Open at Login and Forget.
 
 ## Limitations
