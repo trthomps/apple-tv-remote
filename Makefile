@@ -4,7 +4,7 @@ APP := build/TV Remote.app
 DEV_APP := build/TV Remote Dev.app
 INSTALL_DIR ?= $(HOME)/Applications
 
-.PHONY: app install run test ui-tour fake probe dmg clean
+.PHONY: app install run test ui-tour fake probe update-tour dmg release clean
 
 app:
 	./scripts/build-app.sh --dev
@@ -37,9 +37,18 @@ fake:
 probe: app
 	"$(DEV_APP)/Contents/MacOS/TVRemote" --probe
 
+# Updates the development build from a feed on this Mac, clicking through it by itself.
+# For clicking yourself: ./scripts/try-update.sh
+update-tour:
+	./scripts/try-update.sh --tour
+
 # A disk image for other people's Macs. Sends the app to Apple to be notarized; see the script.
 dmg:
 	./scripts/make-dmg.sh
+
+# Publishes a new version on GitHub, which installed copies then offer as an update.
+release:
+	./scripts/release.sh
 
 clean:
 	rm -rf .build build TVRemote.xcodeproj

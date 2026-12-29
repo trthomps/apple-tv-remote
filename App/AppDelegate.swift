@@ -18,6 +18,7 @@ enum Main {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = RemoteModel()
     private lazy var panel = RemotePanel(model: model)
+    private lazy var updater = Updater { [weak self] in self?.model.waitingUpdate = $0 }
     private var statusItem: NSStatusItem!
     private var suppressLaunchPanel = false
 
@@ -41,6 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         panel.openMenu = { [weak self] in self?.popUpMenu() }
 
+        _ = updater  // starts it
+
         IntentBridge.playPause = { [weak self] in
             self?.suppressLaunchPanel = true
             try await self?.model.playPauseInBackground()
@@ -53,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !self.suppressLaunchPanel { self.showPanel() }
             if let folder = Debug.tourFolder {
                 Task { await DebugTour(model: self.model, window: self.panel.window, folder: folder).run() }
+            }
+            if let folder = Debug.updateFolder, let updater = self.updater {
+                Task { await UpdateTour(model: self.model, updater: updater, remote: self.panel.window, menu: { self.optionsMenu() }, folder: folder).run() }
             }
         }
     }
@@ -95,12 +101,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let paired = model.selected.map { CredentialStore.isPaired($0.id) } ?? false
         add("Forget \(model.selected?.name ?? "Apple TV")…", #selector(forget), enabled: paired)
         menu.addItem(.separator())
+        if let updater {
+            let title = model.waitingUpdate.map { "Update to \($0)…" } ?? "Check for Updates…"
+            add(title, #selector(checkForUpdates), enabled: updater.canCheck)
+            add("Check for Updates Automatically", #selector(toggleUpdateChecks), on: updater.checksAutomatically)
+            menu.addItem(.separator())
+        }
         add("Quit TV Remote", #selector(NSApplication.terminate(_:)), key: "q")
         menu.items.last?.target = NSApp
         return menu
     }
 
     @objc private func togglePinned() { Prefs.pinned.toggle() }
+
+    @objc private func checkForUpdates() {
+        if !Prefs.pinned { panel.hide() }  // it floats above the update window
+        updater?.check()
+    }
+
+    @objc private func toggleUpdateChecks() { updater?.checksAutomatically.toggle() }
 
     @objc private func toggleLogin() {
         do {

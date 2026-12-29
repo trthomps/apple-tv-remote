@@ -10,8 +10,9 @@ settings:
     APP_ID: io.github.trthomps.tv-remote
     APP_NAME: TV Remote
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    # Raise this with every release: updates go by it.
+    CURRENT_PROJECT_VERSION: "2"
     GENERATE_INFOPLIST_FILE: NO
     # scripts/build-app.sh signs the finished bundle.
     CODE_SIGNING_ALLOWED: NO
@@ -19,6 +20,9 @@ settings:
 packages:
   CompanionKit:
     path: .
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.11.1
 
 targets:
   TVRemote:
@@ -31,6 +35,7 @@ targets:
         INFOPLIST_FILE: App/Info.plist
     dependencies:
       - package: CompanionKit
+      - package: Sparkle
       - target: TVRemoteControls
 
   TVRemoteControls:

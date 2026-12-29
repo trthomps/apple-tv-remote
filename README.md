@@ -41,7 +41,8 @@ The build signs with the first Developer ID or Apple Development certificate in 
 - When a text field is focused on the TV, a field appears in the remote and what you type goes straight to the TV. Passwords are hidden as you type.
 - The grid button lists the TV's apps. The power button sleeps and wakes it.
 - On a Mac with a touch screen, a finger works like the trackpad: swipe, tap or hold on the touchpad, and hold the microphone button for Siri.
-- **⋯** (or right-clicking the menu bar icon) has Keep Open, Open at Login and Forget.
+- **⋯** (or right-clicking the menu bar icon) has Keep Open, Open at Login, Forget and Check for Updates.
+- TV Remote asks whether it may check GitHub for new versions once a day. An update shows its release notes before you install it, and you can let later ones install by themselves. If one turns up while you're doing something else, there's an orange dot on **⋯**.
 
 ## Limitations
 
@@ -58,18 +59,22 @@ Pairing gives this Mac control of your Apple TV until you choose Forget. The key
 
 ## How it works
 
-`Sources/CompanionKit` is a dependency-free Swift implementation of Apple's Companion protocol: OPACK serialization, HomeKit-style pairing (SRP, Ed25519, X25519) and ChaCha20-Poly1305 framing. What's playing comes from MediaRemote messages inside a remote-control-only AirPlay session with the same TV, which accepts the same pairing. Artwork comes from the TV too, so the app never contacts the internet. Speech for Siri goes over the Companion connection as Opus packets; that part was worked out from Apple's own frameworks. The protocol details come from the reverse-engineering work in [pyatv](https://github.com/postlund/pyatv).
+`Sources/CompanionKit` is a dependency-free Swift implementation of Apple's Companion protocol: OPACK serialization, HomeKit-style pairing (SRP, Ed25519, X25519) and ChaCha20-Poly1305 framing. What's playing comes from MediaRemote messages inside a remote-control-only AirPlay session with the same TV, which accepts the same pairing. Artwork comes from the TV too. The only thing the app contacts on the internet is GitHub, for updates. Speech for Siri goes over the Companion connection as Opus packets; that part was worked out from Apple's own frameworks. The protocol details come from the reverse-engineering work in [pyatv](https://github.com/postlund/pyatv).
+
+Updates use [Sparkle](https://sparkle-project.org). Each one has to be signed with a key that only the maintainer has. Development builds don't update themselves.
 
 ```sh
 make test       # unit tests, plus pairing and control against a fake Apple TV on loopback
 make ui-tour    # drives the real app through every screen against the fake one
+make update-tour # updates a development copy from a feed on this Mac
 make fake       # just the fake Apple TV
 make probe      # checks that your real Apple TVs answer; shows nothing on them
 make run        # builds and opens a development copy
 make dmg        # a disk image with the notarized app; needs a Developer ID certificate
+make release    # publishes a new version; for the maintainer
 ```
 
-Everything except `make install` and `make dmg` builds "TV Remote Dev", which has its own bundle ID, settings and pairings, so it never gets mixed up with the installed app.
+Everything except `make install`, `make dmg` and `make release` builds "TV Remote Dev", which has its own bundle ID, settings and pairings, so it never gets mixed up with the installed app.
 
 ## Contributing
 
@@ -77,4 +82,4 @@ Bug reports and pull requests are welcome, though this is a spare-time project a
 
 ## License
 
-[MIT](LICENSE). Apple TV, tvOS, Siri and Mac are trademarks of Apple Inc.
+[MIT](LICENSE). The app includes Sparkle, which has [its own license](https://github.com/sparkle-project/Sparkle/blob/2.x/LICENSE). Apple TV, tvOS, Siri and Mac are trademarks of Apple Inc.

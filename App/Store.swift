@@ -92,4 +92,7 @@ enum Debug {
     /// "127.0.0.1:port[:airplay-port]" of a running fake-apple-tv, used instead of real devices.
     static let host = ProcessInfo.processInfo.environment["TVREMOTE_DEBUG_HOST"]
     static let tourFolder = host == nil ? nil : ProcessInfo.processInfo.environment["TVREMOTE_DEBUG_TOUR"].map { URL(fileURLWithPath: $0) }
+    /// Only for builds whose updates come from this Mac.
+    static let updateFolder = (Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String)?.hasPrefix("http://localhost:") != true
+        ? nil : ProcessInfo.processInfo.environment["TVREMOTE_DEBUG_UPDATE"].map { URL(fileURLWithPath: $0) }
 }

@@ -20,6 +20,8 @@ final class RemoteModel {
     private(set) var devices: [TVDevice] = []
     private(set) var selected: TVDevice?
     private(set) var phase: Phase = .searching
+    /// The version of an update that was found in the background and not shown yet.
+    var waitingUpdate: String?
     private(set) var networkProblem: BrowsingProblem?
     private(set) var isAwake: Bool?
     private(set) var apps: [TVApp] = []

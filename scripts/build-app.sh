@@ -33,10 +33,30 @@ mv build/DerivedData/Build/Products/Release/TVRemote.app "$APP"
 "$APP/Contents/MacOS/TVRemote" --render-icon build/AppIcon.iconset
 mkdir -p "$APP/Contents/Resources"
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/LICENSE "$APP/Contents/Resources/Sparkle-LICENSE.txt"
 
-codesign --force --options runtime "$TIMESTAMP" --sign "$SIGN_IDENTITY" \
-  --entitlements Controls/Controls.entitlements "$APP/Contents/PlugIns/TVRemoteControls.appex"
-codesign --force --options runtime "$TIMESTAMP" --sign "$SIGN_IDENTITY" \
-  --entitlements App/App.entitlements "$APP"
+# Development builds don't update themselves. The UPDATE_ settings are for try-update.sh.
+PLIST="$APP/Contents/Info.plist"
+if [[ -n "${UPDATE_FEED:-}" ]]; then
+  plutil -replace SUFeedURL -string "$UPDATE_FEED" "$PLIST"
+  plutil -replace SUPublicEDKey -string "$UPDATE_KEY" "$PLIST"
+  if [[ -n "${UPDATE_VERSION:-}" ]]; then
+    for key in CFBundleVersion CFBundleShortVersionString; do plutil -replace $key -string "$UPDATE_VERSION" "$PLIST"; done
+  fi
+elif [[ "${1:-}" == "--dev" ]]; then
+  plutil -remove SUFeedURL "$PLIST"
+fi
+
+# With the hardened runtime, an app without a real certificate can't load Sparkle.
+OPTIONS=(--force "$TIMESTAMP" --sign "$SIGN_IDENTITY")
+if [[ "$SIGN_IDENTITY" != "-" ]]; then OPTIONS+=(--options runtime); fi
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+rm -rf "$SPARKLE/XPCServices" "$SPARKLE/Versions/B/XPCServices"  # only sandboxed apps need them
+codesign "${OPTIONS[@]}" "$SPARKLE/Versions/B/Autoupdate"
+codesign "${OPTIONS[@]}" "$SPARKLE/Versions/B/Updater.app"
+codesign "${OPTIONS[@]}" "$SPARKLE"
+codesign "${OPTIONS[@]}" --entitlements Controls/Controls.entitlements "$APP/Contents/PlugIns/TVRemoteControls.appex"
+codesign "${OPTIONS[@]}" --entitlements App/App.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
 echo "Built $APP"

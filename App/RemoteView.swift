@@ -63,11 +63,17 @@ struct RemoteView: View {
                     .help(model.isAwake == true ? "Sleep" : "Wake")
                     .accessibilityLabel(model.isAwake == true ? "Put Apple TV to sleep" : "Wake Apple TV")
                 }
-                Button(action: openMenu) { Image(systemName: "ellipsis").fingerSizedLabel(width: 6) }
+                Button(action: openMenu) {
+                    Image(systemName: "ellipsis")
+                        .overlay(alignment: .topTrailing) {
+                            if model.waitingUpdate != nil { Circle().fill(.orange).frame(width: 6, height: 6).offset(x: 4, y: -5) }
+                        }
+                        .fingerSizedLabel(width: 6)
+                }
                     .buttonStyle(.plain)
                     .fingerSizedButton(width: 6)
-                    .help("Options")
-                    .accessibilityLabel("Options")
+                    .help(model.waitingUpdate.map { "Options (update to \($0) available)" } ?? "Options")
+                    .accessibilityLabel(model.waitingUpdate == nil ? "Options" : "Options, update available")
             }
         }
         .frame(height: 22)
