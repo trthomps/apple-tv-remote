@@ -4,6 +4,8 @@ import Network
 
 public enum CompanionError: LocalizedError, Equatable {
     case notConnected
+    case notFound
+    case unreachable
     case timedOut
     case closed(String?)
     case malformed(String)
@@ -15,6 +17,8 @@ public enum CompanionError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .notConnected: "Not connected."
+        case .notFound: "Couldn't find the Apple TV on your network."
+        case .unreachable: "Couldn't reach the Apple TV. Check that it's plugged in and on the same network."
         case .timedOut: "The Apple TV didn't respond."
         case .closed(let why): why.map { "Connection closed: \($0)" } ?? "The Apple TV closed the connection."
         case .malformed(let what): "Unexpected reply from the Apple TV: \(what)."
@@ -96,7 +100,6 @@ public final class CompanionSession: @unchecked Sendable {
     private var waiting: [Reply: (keys: SessionKeys?, continuation: CheckedContinuation<OPACK, Error>)] = [:]
     private var opening: CheckedContinuation<Void, Error>?
     private var closed = false
-    private var waitingReason: String?
 
     /// Called on a private queue.
     private var eventHandler: (@Sendable (String, OPACK) -> Void)?
@@ -119,19 +122,31 @@ public final class CompanionSession: @unchecked Sendable {
         }
     }
 
-    public func open(timeout: TimeInterval = 8) async throws {
+    /// `waitingLimit` is how long the system may keep looking for a route after it first finds none
+    /// or is refused. It reports both right away but would otherwise wait forever.
+    public func open(timeout: TimeInterval = 8, waitingLimit: TimeInterval = 1.5) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 guard !self.closed else { return continuation.resume(throwing: CompanionError.closed(nil)) }
                 self.opening = continuation
-                self.connection.stateUpdateHandler = { [weak self = self] in self?.stateChanged($0) }
+                self.connection.stateUpdateHandler = { [weak self = self] in self?.stateChanged($0, waitingLimit) }
                 self.connection.start(queue: self.queue)
-                self.queue.asyncAfter(deadline: .now() + timeout) { [weak self = self] in
-                    guard let self, self.opening != nil else { return }
-                    self.shutDown(self.waitingReason.map { .closed($0) } ?? .timedOut)
-                }
+                self.giveUpOpening(after: timeout)
             }
         }
+    }
+
+    private func giveUpOpening(after delay: TimeInterval) {
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.opening != nil else { return }
+            self.shutDown(.unreachable)
+        }
+    }
+
+    /// Throws if the connection has ended.
+    func checkOpen() async throws {
+        let closed = await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: self.closed) } }
+        if closed { throw CompanionError.closed(nil) }
     }
 
     public func close() { queue.async { self.shutDown(.closed(nil), notify: false) } }
@@ -194,13 +209,13 @@ public final class CompanionSession: @unchecked Sendable {
         }
     }
 
-    private func stateChanged(_ state: NWConnection.State) {
+    private func stateChanged(_ state: NWConnection.State, _ waitingLimit: TimeInterval) {
         switch state {
         case .ready:
             opening?.resume()
             opening = nil
             receive()
-        case .waiting(let error): waitingReason = error.localizedDescription
+        case .waiting: giveUpOpening(after: waitingLimit)
         case .failed(let error): shutDown(.closed(error.localizedDescription))
         default: break
         }

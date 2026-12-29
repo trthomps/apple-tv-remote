@@ -136,7 +136,7 @@ public final class PairingAttempt: Sendable {
         let proofReply = try await session.pairingStep(.pairSetupNext, TLV8([
             (.state, Data([3])), (.publicKey, srp.publicKey), (.proof, srp.proof),
         ]), [("_pwTy", 1)])
-        guard proofReply[.proof] == srp.expectedServerProof else { throw CompanionError.malformed("bad proof") }
+        guard srp.accepts(serverProof: proofReply[.proof]) else { throw CompanionError.malformed("bad proof") }
 
         let identity = Curve25519.Signing.PrivateKey()
         let publicKey = identity.publicKey.rawRepresentation

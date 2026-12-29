@@ -177,9 +177,14 @@ public enum SRP {
         hash(salt, hash(Data("\(username):\(pin)".utf8)))
     }
 
+    /// Apple drops leading zero bytes in the session key and the client proof, but nowhere else.
+    static func trimmed(_ value: Data) -> Data { Data(value.drop { $0 == 0 }) }
+
+    public static func sessionKey(_ premaster: Field3072) -> Data { hash(trimmed(premaster.data)) }
+
     public static func clientProof(salt: Data, clientPublic: Data, serverPublic: Data, key: Data) -> Data {
         let mixed = Data(zip(hash(Field3072.prime), hash(Data([5]))).map { $0 ^ $1 })
-        return hash(mixed, hash(Data(username.utf8)), salt, clientPublic, serverPublic, key)
+        return hash(mixed, hash(Data(username.utf8)), salt, trimmed(clientPublic), trimmed(serverPublic), key)
     }
 
     public struct Client: Sendable {
@@ -198,9 +203,14 @@ public enum SRP {
             let base = B - SRP.multiplier * SRP.generator.power(x)
             let S = base.power(a) * base.power(u).power(x)
             publicKey = A
-            key = SRP.hash(S.data)
+            key = SRP.sessionKey(S)
             proof = SRP.clientProof(salt: salt, clientPublic: A, serverPublic: B.data, key: key)
             expectedServerProof = SRP.hash(A, proof, key)
+        }
+
+        /// Implementations disagree on whether the server's proof covers the padded public key, so both count.
+        public func accepts(serverProof: Data?) -> Bool {
+            serverProof == expectedServerProof || serverProof == SRP.hash(SRP.trimmed(publicKey), proof, key)
         }
     }
 }

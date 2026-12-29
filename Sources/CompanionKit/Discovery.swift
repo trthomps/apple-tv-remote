@@ -1,3 +1,4 @@
+import dnssd
 import Foundation
 import Network
 
@@ -16,13 +17,31 @@ public struct TVDevice: Identifiable, Hashable, Sendable {
     }
 }
 
+public enum BrowsingProblem: Equatable, Sendable {
+    /// The user hasn't allowed local network access.
+    case accessDenied
+    case other(String)
+
+    init(_ error: NWError) {
+        if case .dns(let code) = error, code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) { self = .accessDenied }
+        else { self = .other(error.localizedDescription) }
+    }
+
+    public var message: String {
+        switch self {
+        case .accessDenied: "Local network access is turned off for TV Remote."
+        case .other(let message): message
+        }
+    }
+}
+
 /// Watches the local network for Apple TVs. Callbacks arrive on the main queue.
 public final class TVBrowser {
     private var browser: NWBrowser?
     private let onChange: ([TVDevice]) -> Void
-    private let onProblem: (String?) -> Void
+    private let onProblem: (BrowsingProblem?) -> Void
 
-    public init(onChange: @escaping ([TVDevice]) -> Void, onProblem: @escaping (String?) -> Void) {
+    public init(onChange: @escaping ([TVDevice]) -> Void, onProblem: @escaping (BrowsingProblem?) -> Void) {
         self.onChange = onChange
         self.onProblem = onProblem
     }
@@ -35,7 +54,13 @@ public final class TVBrowser {
         }
         browser.stateUpdateHandler = { [weak self] state in
             switch state {
-            case .waiting(let error), .failed(let error): self?.onProblem(error.localizedDescription)
+            case .waiting(let error): self?.onProblem(BrowsingProblem(error))
+            case .failed(let error):
+                // A failed browser never recovers, so replace it.
+                self?.onProblem(BrowsingProblem(error))
+                self?.browser?.cancel()
+                self?.browser = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self?.browser == nil { self?.start() } }
             case .ready: self?.onProblem(nil)
             default: break
             }

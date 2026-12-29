@@ -17,6 +17,9 @@ public final class FakeAppleTV: @unchecked Sendable {
     fileprivate let identity = Curve25519.Signing.PrivateKey()
     fileprivate let deviceID = Data(UUID().uuidString.utf8)
     fileprivate var pairedClients: [Data: Data] = [:]
+    /// Commands that get no answer at all.
+    fileprivate var ignored: Set<String> = []
+    public func ignore(_ commands: Set<String>) { queue.sync { ignored = commands } }
     private var clients: [Client] = []
     private let log: (@Sendable (String) -> Void)?
 
@@ -27,6 +30,7 @@ public final class FakeAppleTV: @unchecked Sendable {
         public var touches: [Touch] = []
         public var volume = 0.5
         public var text: String?
+        public var secure = false
         public var launched: String?
         public var skipped = 0.0
         public var awake = true
@@ -61,12 +65,16 @@ public final class FakeAppleTV: @unchecked Sendable {
         queue.sync { clients.forEach { $0.connection.cancel() } }
     }
 
+    /// Drops every connection, as a network problem would.
+    public func disconnectClients() { queue.sync { clients.forEach { $0.connection.cancel() }; clients = [] } }
+
     public func forgetClients() { queue.sync { pairedClients = [:] } }
 
     /// Focuses a text field containing `text`, or dismisses the keyboard.
-    public func setKeyboard(_ text: String?) {
+    public func setKeyboard(_ text: String?, secure: Bool = false) {
         queue.sync {
             state.text = text
+            state.secure = secure
             clients.forEach { $0.event(text == nil ? "_tiStopped" : "_tiStarted", keyboardContent) }
         }
     }
@@ -83,9 +91,11 @@ public final class FakeAppleTV: @unchecked Sendable {
         guard let text = state.text else { return [:] }
         let archive = BPlist.dict([
             "$version": .int(100_000), "$archiver": .string("RTIKeyedArchiver"),
-            "$top": .dict(["sessionUUID": .uid(1), "documentState": .uid(2)]),
+            "$top": .dict(["sessionUUID": .uid(1), "documentState": .uid(2), "documentTraits": .uid(5)]),
             "$objects": .array([.string("$null"), .data(Self.keyboardSession), .dict(["docSt": .uid(3)]),
-                                .dict(["contextBeforeInput": .uid(4)]), .string(text)]),
+                                // Like a real archive, an empty field's text is a reference to "$null".
+                                .dict(["contextBeforeInput": .uid(text.isEmpty ? 0 : 4)]), .string(text),
+                                .dict(["tiTraits": .uid(6)]), .dict(["flags": .int(state.secure ? KeyboardArchive.secureFlag : 0)])]),
         ])
         return ["_tiD": .data(archive.encoded())]
     }
@@ -174,7 +184,7 @@ private final class Client {
         let clientPublic = tlv[.publicKey] ?? Data()
         guard let A = Field3072(clientPublic), !A.isZero else { return TLV8([(.state, Data([4])), (.error, Data([2]))]) }
         let u = SRP.hash(clientPublic, srpPublic)
-        srpKey = SRP.hash((A * verifier.power(u)).power(secret).data)
+        srpKey = SRP.sessionKey((A * verifier.power(u)).power(secret))
         let expected = SRP.clientProof(salt: salt, clientPublic: clientPublic, serverPublic: srpPublic, key: srpKey)
         guard tlv[.proof] == expected else { return TLV8([(.state, Data([4])), (.error, Data([2]))]) }
         return TLV8([(.state, Data([4])), (.proof, SRP.hash(clientPublic, expected, srpKey))])
@@ -240,6 +250,11 @@ private final class Client {
         }
         func refuse(_ why: String) {
             send(.encrypted, ["_i": .string(name), "_x": message["_x"] ?? 0, "_t": 3, "_em": .string(why)])
+        }
+        if tv.ignored.contains(name) {
+            if name == "_hidC", content["_hBtS"]?.intValue == 1, let code = content["_hidC"]?.intValue { held.insert(code) }
+            else if name == "_hidC" { button(content, reply: {}, refuse: { _ in }) }
+            return
         }
         switch name {
         case "_systemInfo":

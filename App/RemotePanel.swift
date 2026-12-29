@@ -14,6 +14,9 @@ final class RemotePanel: NSObject, NSWindowDelegate {
     private let panel: NSPanel
     private var monitors: [Any] = []
     private var hiddenAt = Date.distantPast
+    private var shownAt = Date.distantPast
+    /// Which TV button each key that's down is holding.
+    private var pressedKeys: [UInt16: RemoteButton] = [:]
     var openMenu: () -> Void = {}
 
     var window: NSWindow { panel }
@@ -43,25 +46,45 @@ final class RemotePanel: NSObject, NSWindowDelegate {
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             MainActor.assumeIsolated { self?.handleKey(event) ?? true } ? event : nil
         } as Any)
-        // Clicks in other apps dismiss the remote, unless it's pinned.
+        // Clicks in other apps dismiss the remote, unless it's pinned. During setup they may be
+        // answers to macOS permission prompts, or a look at something else while a code is on the TV.
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { if !Prefs.pinned { self?.hide() } }
+            MainActor.assumeIsolated { if let self, !Prefs.pinned, !self.model.isSettingUp { self.hide() } }
         } as Any)
     }
 
-    /// Shows under the menu bar item, or in the top-right corner (where Control Center was) without one.
+    /// Shows under the menu bar item.
     func show(under anchor: NSRect?) {
+        if !panel.isVisible { place(under: anchor) }
+        reveal()
+    }
+
+    /// Shows in the top-right corner, where Control Center was.
+    func showInCorner() {
+        // macOS may also ask the app to reopen just before, which shows the remote under the menu bar item.
+        if !panel.isVisible || Date().timeIntervalSince(shownAt) < 1 { place(under: nil) }
+        reveal()
+    }
+
+    private func reveal() {
         if !panel.isVisible {
-            let screen = anchor.flatMap { rect in NSScreen.screens.first { $0.frame.intersects(rect) } }
-                ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-            if let area = screen?.visibleFrame {
-                let size = panel.frame.size
-                let x = min(max((anchor?.midX ?? area.maxX) - size.width / 2, area.minX + 8), area.maxX - size.width - 8)
-                panel.setFrameOrigin(NSPoint(x: x, y: area.maxY - size.height - 8))
-            }
+            shownAt = Date()
             model.remoteShown()
         }
         panel.makeKeyAndOrderFront(nil)
+    }
+
+    private func place(under anchor: NSRect?) {
+        // Just after launch, or if macOS isn't showing the item at all, its position is a flat
+        // rectangle in the bottom-left corner or one that's on no screen.
+        let anchored = anchor.flatMap { rect in
+            NSScreen.screens.first { rect.height > 0 && $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) }
+        }
+        guard let area = (anchored ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame else { return }
+        let size = panel.frame.size
+        let middle = anchored == nil ? area.maxX : anchor?.midX ?? area.maxX
+        let x = min(max(middle - size.width / 2, area.minX + 8), area.maxX - size.width - 8)
+        panel.setFrameOrigin(NSPoint(x: x, y: area.maxY - size.height - 8))
     }
 
     func hide() {
@@ -80,38 +103,51 @@ final class RemotePanel: NSObject, NSWindowDelegate {
         }
     }
 
-    func windowDidResignKey(_ notification: Notification) { model.releaseAll() }
+    func windowDidResignKey(_ notification: Notification) {
+        pressedKeys = [:]
+        model.releaseAll()
+    }
 
     // MARK: Keyboard
 
     /// Returns true to let the event continue.
     private func handleKey(_ event: NSEvent) -> Bool {
         guard event.window === panel else { return true }
-        let command = event.modifierFlags.contains(.command)
-        if command {
-            guard event.type == .keyDown, event.charactersIgnoringModifiers == "w" else { return true }
+        if event.type == .keyUp {
+            // Comes first: whatever changed since the key went down, its button must be let go.
+            guard let button = pressedKeys.removeValue(forKey: event.keyCode) else { return true }
+            model.release(button)
+            return false
+        }
+        if event.modifierFlags.contains(.command) {
+            guard event.charactersIgnoringModifiers?.lowercased() == "w" else { return true }
             hide()
             return false
         }
         guard model.phase == .connected else {
-            guard event.type == .keyDown, event.keyCode == 53 else { return true }
+            guard event.keyCode == 53 else { return true }
             hide()
             return false
         }
         if panel.firstResponder is NSText {
+            // Input methods use the arrows and Esc to pick from their suggestions.
+            if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return true }
             // While typing, only these keys leave the text field.
-            guard event.type == .keyDown, [53, 125, 126].contains(event.keyCode) else { return true }
+            guard [53, 125, 126].contains(event.keyCode) else { return true }
             panel.makeFirstResponder(nil)
             if event.keyCode == 53 { return false }
         }
         guard let button = Self.button(for: event) else {
-            if event.type == .keyDown, !event.isARepeat, event.charactersIgnoringModifiers?.lowercased() == "m", model.canMute {
+            if !event.isARepeat, event.charactersIgnoringModifiers?.lowercased() == "m", model.canMute {
                 model.toggleMute()
                 return false
             }
             return true
         }
-        if event.type == .keyUp { model.release(button) } else if !event.isARepeat { model.press(button) }
+        if !event.isARepeat {
+            pressedKeys[event.keyCode] = button
+            model.press(button)
+        }
         return false
     }
 

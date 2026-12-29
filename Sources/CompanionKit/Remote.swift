@@ -16,8 +16,8 @@ public struct TVApp: Identifiable, Hashable, Sendable {
 public enum RemoteEvent: Sendable, Equatable {
     case power(on: Bool)
     case volumeControl(available: Bool)
-    /// A text field gained focus on the TV.
-    case keyboardShown(text: String)
+    /// A text field gained focus on the TV. `secure` means it's for a password.
+    case keyboardShown(text: String, secure: Bool = false)
     case keyboardHidden
     case closed(CompanionError)
 }
@@ -56,6 +56,7 @@ public final class RemoteConnection: @unchecked Sendable {
             try await session.open()
             try await session.verify(credentials)
             try await remote.start(credentials, client)
+            try await session.checkOpen()
             return remote
         } catch {
             session.close()
@@ -86,13 +87,14 @@ public final class RemoteConnection: @unchecked Sendable {
         let reply = try await request("_sessionStart", ["_srvT": "com.apple.tvremoteservices", "_sid": .int(localID)])
         if let remoteID = reply["_sid"]?.intValue { sessionID = (remoteID & 0xFFFF_FFFF) << 32 | localID }
 
-        // Everything below is optional: older or newer tvOS versions may refuse some of it.
-        _ = try? await request("TVRCSessionStart", ["ProtocolVersionKey": "1.2"])
-        if let keyboard = try? await request("_tiStart", [:]) { keyboardChanged(keyboard) }
+        // Everything below is optional: older or newer tvOS versions may refuse or ignore some of it,
+        // so nothing waits for the answers.
+        send("TVRCSessionStart", ["ProtocolVersionKey": "1.2"])
         for event in ["_iMC", "SystemStatus", "TVSystemStatus"] {
             session.post(Self.message("_interest", type: 1, ["_regEvents": .array([.string(event)])]))
         }
-        if let state = try? await request("FetchAttentionState", [:]) { powerChanged(state) }
+        Task { [weak self] in if let keyboard = try? await self?.request("_tiStart", [:]) { self?.keyboardChanged(keyboard) } }
+        Task { [weak self] in if let state = try? await self?.request("FetchAttentionState", [:]) { self?.powerChanged(state) } }
     }
 
     // MARK: Commands
@@ -102,8 +104,8 @@ public final class RemoteConnection: @unchecked Sendable {
     }
 
     @discardableResult
-    public func request(_ name: String, _ content: OPACK) async throws -> OPACK {
-        try await session.exchange(.encrypted, Self.message(name, type: 2, content))["_c"] ?? [:]
+    public func request(_ name: String, _ content: OPACK, timeout: TimeInterval = 6) async throws -> OPACK {
+        try await session.exchange(.encrypted, Self.message(name, type: 2, content), timeout: timeout)["_c"] ?? [:]
     }
 
     /// A request whose reply doesn't matter.
@@ -118,8 +120,9 @@ public final class RemoteConnection: @unchecked Sendable {
         ["_hBtS": down ? 1 : 2, "_hidC": .int(button.rawValue)]
     }
 
+    /// The release always follows, soon enough that a slow reply can't turn the tap into a long press.
     public func tap(_ button: RemoteButton) async throws {
-        try await request("_hidC", Self.press(button, true))
+        _ = try? await request("_hidC", Self.press(button, true), timeout: 0.3)
         try await request("_hidC", Self.press(button, false))
     }
 
@@ -171,7 +174,7 @@ public final class RemoteConnection: @unchecked Sendable {
     private func keyboardChanged(_ content: OPACK) {
         let state = content["_tiD"]?.dataValue.flatMap(KeyboardArchive.read)
         lock.withLock { keyboardSession = state?.session }
-        onEvent(state.map { .keyboardShown(text: $0.text) } ?? .keyboardHidden)
+        onEvent(state.map { .keyboardShown(text: $0.text, secure: $0.secure) } ?? .keyboardHidden)
     }
 
     // MARK: Events
@@ -195,10 +198,14 @@ public final class RemoteConnection: @unchecked Sendable {
 
 /// The keyed archives tvOS exchanges for its on-screen keyboard.
 public enum KeyboardArchive {
-    public static func read(_ data: Data) -> (session: Data, text: String)? {
+    /// Where TITextInputTraits keeps `secureTextEntry` in its archived flags.
+    public static let secureFlag: Int64 = 0x0100_0000
+
+    public static func read(_ data: Data) -> (session: Data, text: String, secure: Bool)? {
         guard let plist = BPlist(decoding: data), let session = plist.archived("sessionUUID"),
               let id = session.dataValue ?? plist.archived("sessionUUID", "NS.uuidbytes")?.dataValue else { return nil }
-        return (id, plist.archived("documentState", "docSt", "contextBeforeInput")?.stringValue ?? "")
+        let flags = plist.archived("documentTraits", "tiTraits", "flags")?.intValue ?? 0
+        return (id, plist.archived("documentState", "docSt", "contextBeforeInput")?.stringValue ?? "", flags & secureFlag != 0)
     }
 
     private static func classInfo(_ name: String) -> BPlist {

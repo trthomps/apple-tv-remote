@@ -11,6 +11,17 @@ enum IntentBridge {
     /// An intent can arrive before the app has finished launching.
     private static var showRequested = false
 
+    private struct NotReady: LocalizedError { var errorDescription: String? { "TV Remote didn't start in time." } }
+
+    static func requestPlayPause() async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while playPause == nil {
+            guard ContinuousClock.now < deadline else { throw NotReady() }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await playPause?()
+    }
+
     static func requestRemote() {
         showRequested = true
         deliver()
@@ -42,7 +53,7 @@ struct PlayPauseIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        try await IntentBridge.playPause?()
+        try await IntentBridge.requestPlayPause()
         return .result()
     }
 }

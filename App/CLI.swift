@@ -21,7 +21,7 @@ enum CLI {
     @MainActor
     private static func diagnose(probe: Bool) {
         var devices: [TVDevice] = []
-        let browser = TVBrowser(onChange: { devices = $0 }, onProblem: { if let problem = $0 { print("Browsing: \(problem)") } })
+        let browser = TVBrowser(onChange: { devices = $0 }, onProblem: { if let problem = $0 { print("Browsing: \(problem.message)") } })
         browser.start()
         RunLoop.main.run(until: Date().addingTimeInterval(3))
         if devices.isEmpty { print("No Apple TVs found.") }

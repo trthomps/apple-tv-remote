@@ -6,6 +6,9 @@ options:
 
 settings:
   base:
+    # scripts/build-app.sh --dev overrides these two.
+    APP_ID: io.github.trthomps.tv-remote
+    APP_NAME: TV Remote
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
@@ -24,7 +27,7 @@ targets:
     sources: [App, Shared]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.trthomps.tv-remote
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
         INFOPLIST_FILE: App/Info.plist
     dependencies:
       - package: CompanionKit
@@ -36,7 +39,7 @@ targets:
     sources: [Controls, Shared]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.trthomps.tv-remote.controls
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).controls
         INFOPLIST_FILE: Controls/Info.plist
     dependencies:
       - sdk: WidgetKit.framework

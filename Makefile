@@ -1,12 +1,16 @@
 APP := build/TV Remote.app
+# Everything but `install` uses a build with its own bundle ID, so that macOS never knows two
+# copies of the installed app.
+DEV_APP := build/TV Remote Dev.app
 INSTALL_DIR ?= $(HOME)/Applications
 
 .PHONY: app install run test ui-tour fake probe clean
 
 app:
-	./scripts/build-app.sh
+	./scripts/build-app.sh --dev
 
-install: app
+install:
+	./scripts/build-app.sh
 	mkdir -p "$(INSTALL_DIR)"
 	-pkill -x TVRemote
 	rm -rf "$(INSTALL_DIR)/TV Remote.app"
@@ -16,7 +20,7 @@ install: app
 
 run: app
 	-pkill -x TVRemote
-	open "$(APP)"
+	open "$(DEV_APP)"
 
 test:
 	swift test --parallel
@@ -31,7 +35,7 @@ fake:
 
 # Checks that the Apple TVs on your network answer. Shows nothing on the TVs.
 probe: app
-	"$(APP)/Contents/MacOS/TVRemote" --probe
+	"$(DEV_APP)/Contents/MacOS/TVRemote" --probe
 
 clean:
 	rm -rf .build build TVRemote.xcodeproj

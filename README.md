@@ -29,9 +29,9 @@ The build signs with the first Developer ID or Apple Development certificate in 
 | Home (TV button) | Hold for the TV's Control Center | H |
 | Play/pause | | Space |
 | Volume, mute | | + and −, M |
-| Close the remote | Click elsewhere, or the menu bar icon | ⌘W |
+| Close the remote | Click elsewhere (except during setup), or the menu bar icon | ⌘W |
 
-- When a text field is focused on the TV, a field appears in the remote and what you type goes straight to the TV.
+- When a text field is focused on the TV, a field appears in the remote and what you type goes straight to the TV. Passwords are hidden as you type.
 - The grid button lists the TV's apps. The power button sleeps and wakes it.
 - **⋯** (or right-clicking the menu bar icon) has Keep Open, Open at Login and Forget.
 
@@ -51,4 +51,7 @@ make test       # unit tests, plus pairing and control against a fake Apple TV o
 make ui-tour    # drives the real app through every screen against the fake one
 make fake       # just the fake Apple TV
 make probe      # checks that your real Apple TVs answer; shows nothing on them
+make run        # builds and opens a development copy
 ```
+
+Everything except `make install` builds "TV Remote Dev", which has its own bundle ID, settings and pairings, so it never gets mixed up with the installed app.

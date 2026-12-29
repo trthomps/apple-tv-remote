@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Builds "TV Remote.app" into ./build. Needs Xcode 26 or later and xcodegen.
+# With --dev it builds "TV Remote Dev.app", which has its own bundle ID. Control Center gets confused
+# by two copies of one app, so only the installed copy may have the real ID.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP="build/TV Remote.app"
+APP_ID="io.github.trthomps.tv-remote"
+APP_NAME="TV Remote"
+if [[ "${1:-}" == "--dev" ]]; then APP_ID+=".dev"; APP_NAME+=" Dev"; fi
+APP="build/$APP_NAME.app"
 # Control Center only loads extensions from properly signed apps, and a stable identity keeps
 # Keychain and Local Network permissions across rebuilds. Falls back to ad-hoc signing.
 if [[ -z "${SIGN_IDENTITY:-}" ]]; then
@@ -16,7 +21,8 @@ fi
 
 xcodegen generate --quiet
 xcodebuild -project TVRemote.xcodeproj -scheme TVRemote -configuration Release \
-  -derivedDataPath build/DerivedData -destination 'generic/platform=macOS' ARCHS="$(uname -m)" -quiet build
+  -derivedDataPath build/DerivedData -destination 'generic/platform=macOS' ARCHS="$(uname -m)" \
+  APP_ID="$APP_ID" APP_NAME="$APP_NAME" -quiet build
 
 rm -rf "$APP" build/AppIcon.iconset
 # Moved, not copied: a second registered copy of the extension confuses Control Center.

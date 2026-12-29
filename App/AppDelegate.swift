@@ -7,6 +7,7 @@ enum Main {
     @MainActor
     static func main() {
         if CLI.run(Array(CommandLine.arguments.dropFirst())) { return }
+        if Debug.tourFolder != nil { IntentBridge.requestRemote() }  // as when Control Center starts the app
         let delegate = AppDelegate()
         NSApplication.shared.delegate = delegate
         withExtendedLifetime(delegate) { NSApplication.shared.run() }
@@ -20,13 +21,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var suppressLaunchPanel = false
 
-    func applicationWillFinishLaunching(_ notification: Notification) {
+    func applicationDidFinishLaunching(_ notification: Notification) {
         // Opening from Finder or Spotlight shows the remote; starting at login doesn't.
+        // The launch event isn't available any earlier than this.
         let event = NSAppleEventManager.shared().currentAppleEvent
         suppressLaunchPanel = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
-    }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.mainMenu()
 
@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.suppressLaunchPanel = true
             try await self?.model.playPauseInBackground()
         }
-        IntentBridge.showRemote = { [weak self] in self?.showPanel() }
+        IntentBridge.showRemote = { [weak self] in self?.panel.showInCorner() }
 
         // Wait a moment: a launch caused by the Play/Pause control shouldn't open anything.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
@@ -92,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Keep Open When Clicking Elsewhere", #selector(togglePinned), on: Prefs.pinned)
         add("Open at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
         menu.addItem(.separator())
-        let paired = model.selected.map { CredentialStore.load($0.id) != nil } ?? false
+        let paired = model.selected.map { CredentialStore.isPaired($0.id) } ?? false
         add("Forget \(model.selected?.name ?? "Apple TV")…", #selector(forget), enabled: paired)
         menu.addItem(.separator())
         add("Quit TV Remote", #selector(NSApplication.terminate(_:)), key: "q")
@@ -118,7 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Forget")
         alert.addButton(withTitle: "Cancel")
         NSApp.activate()
-        if alert.runModal() == .alertFirstButtonReturn { model.forgetSelected() }
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do { try model.forgetSelected() } catch { NSAlert(error: error).runModal() }
     }
 
     /// Never visible in an accessory app, but it's what makes ⌘Q and the editing shortcuts work.

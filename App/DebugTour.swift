@@ -13,6 +13,15 @@ struct DebugTour {
         setvbuf(stdout, nil, _IOLBF, 0)
         await wait("unpaired") { model.phase == .unpaired }
         snapshot("1-unpaired")
+        guard let area = window.screen?.visibleFrame, abs(window.frame.maxX - (area.maxX - 8)) < 1 else {
+            return fail("the remote in the right-hand corner; it's at \(window.frame)")
+        }
+        // Leaving while the TV is being asked for a code must call the pairing off.
+        model.startPairing()
+        model.remoteHidden()
+        await pause(0.5)
+        guard model.phase == .unpaired else { return fail("pairing to be called off") }
+        model.remoteShown()
         model.startPairing()
         await wait("code prompt") { model.phase == .enteringPIN(error: nil) }
         snapshot("2-code")
@@ -24,6 +33,9 @@ struct DebugTour {
         snapshot("4-connected")
 
         for code: UInt16 in [126, 125, 123, 124, 36, 53, 49] { key(code) }
+        // Command pressed while an arrow is down must not keep the arrow held.
+        key(125, .keyDown)
+        key(125, .keyUp, .command)
         await pause(0.3)
         // The touchpad sits below the 16-point padding and the header.
         let pad = NSRect(x: 16, y: window.frame.height - 190, width: 232, height: 130)
@@ -42,16 +54,28 @@ struct DebugTour {
         mouse(.leftMouseUp, NSPoint(x: pad.midX, y: pad.midY))
         model.toggleMute()
         await wait("mute") { model.isMuted }
+        // Unmuting has to work on a new connection too.
+        tellTV("!drop")
+        await wait("lost connection") { model.phase == .connecting }
+        await wait("still muted after reconnecting") { model.phase == .connected && model.isMuted }
         model.toggleMute()
         await wait("unmute") { !model.isMuted }
 
-        print("TOUR: focus a text field")
+        tellTV("star ")
         await wait("keyboard") { model.keyboardActive }
         await pause(0.4)
         print("TOUR: text field focused on the Mac: \(window.firstResponder is NSText)")
         (window.firstResponder as? NSTextView)?.insertText("wars", replacementRange: NSRange(location: NSNotFound, length: 0))
         await pause(0.3)
         snapshot("6-typing")
+        tellTV("")
+        await wait("keyboard to close") { !model.keyboardActive }
+        tellTV("*pass")
+        await wait("password field") { model.keyboardActive && model.keyboardSecure }
+        await pause(0.4)
+        (window.firstResponder as? NSTextView)?.insertText("word", replacementRange: NSRange(location: NSNotFound, length: 0))
+        await pause(0.3)
+        snapshot("8-password")
         model.togglePower()
         await wait("sleep") { model.isAwake == false }
         snapshot("7-asleep")
@@ -66,16 +90,29 @@ struct DebugTour {
             if condition() { return await pause(0.15) }
             await pause(0.02)
         }
+        fail(what)
+    }
+
+    private func fail(_ what: String) {
         print("TOUR FAILED waiting for \(what); phase is \(model.phase)")
         exit(1)
     }
 
+    /// Types a line into fake-apple-tv, which reads from a pipe in the tour's folder.
+    private func tellTV(_ line: String) {
+        guard let pipe = try? FileHandle(forWritingTo: folder.appendingPathComponent("stdin")) else { return fail("the pretend TV's input") }
+        try? pipe.write(contentsOf: Data((line + "\n").utf8))
+    }
+
     private func key(_ code: UInt16) {
-        for type in [NSEvent.EventType.keyDown, .keyUp] {
-            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                             windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
-                             isARepeat: false, keyCode: code).map { NSApp.postEvent($0, atStart: false) }
-        }
+        key(code, .keyDown)
+        key(code, .keyUp)
+    }
+
+    private func key(_ code: UInt16, _ type: NSEvent.EventType, _ modifiers: NSEvent.ModifierFlags = []) {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                         windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+                         isARepeat: false, keyCode: code).map { NSApp.postEvent($0, atStart: false) }
     }
 
     private func click(_ point: NSPoint) { mouse(.leftMouseDown, point); mouse(.leftMouseUp, point) }

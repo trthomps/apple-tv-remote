@@ -30,8 +30,10 @@ final class TouchSurfaceView: NSView {
     private enum Gesture { case idle, pressed(at: CGPoint), dragging, holding }
     private var gesture = Gesture.idle
     private var holdTimer: Timer?
-    private var scrollPoint: CGPoint?
+    private var swipe: Swipe?
     private var lastWheelStep = Date.distantPast
+    private var lastWheelEvent = Date.distantPast
+    private var wheelTravel = CGVector.zero
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -105,36 +107,35 @@ final class TouchSurfaceView: NSView {
     // MARK: Two-finger swipes and mouse wheels
 
     override func scrollWheel(with event: NSEvent) {
-        guard event.hasPreciseScrollingDeltas else { return wheel(event) }
+        // Only trackpads and touch mice report phases. Wheels never do, however finely they scroll.
+        guard !event.phase.isEmpty || !event.momentumPhase.isEmpty else { return wheel(event) }
         guard event.momentumPhase.isEmpty else { return }  // tvOS adds its own momentum
-        if event.phase.contains(.began) {
-            scrollPoint = CGPoint(x: 500, y: 500)
-            model?.touch(.began, scrollPoint!)
-        }
-        guard var point = scrollPoint else { return }
+        if event.phase.contains(.began) { swipe = Swipe() }
+        guard var swipe else { return }
         // The fingers' direction, whatever the "natural scrolling" setting says.
-        let sign: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
-        point.x += sign * event.scrollingDeltaX * 2.5
-        point.y += sign * event.scrollingDeltaY * 2.5
-        if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-            model?.touch(.ended, point)
-            scrollPoint = nil
-            show(nil)
-        } else {
-            if event.phase.contains(.changed) { model?.touch(.moved, point) }
-            scrollPoint = point
-            show(point)
-        }
+        let scale: CGFloat = event.isDirectionInvertedFromDevice ? 2.5 : -2.5
+        var steps = swipe.move(dx: scale * event.scrollingDeltaX, dy: scale * event.scrollingDeltaY)
+        let done = event.phase.contains(.ended) || event.phase.contains(.cancelled)
+        if done { steps += swipe.end() }
+        steps.forEach { model?.touch($0.phase, $0.point) }
+        self.swipe = done ? nil : swipe
+        show(done ? nil : swipe.point)
     }
 
-    /// Notched wheels have no gesture to forward, so each notch is an arrow press.
+    /// Wheels have no gesture to forward, so each notch is an arrow press. Smooth wheels send many
+    /// small distances instead of notches, which add up to one.
     private func wheel(_ event: NSEvent) {
-        guard Date().timeIntervalSince(lastWheelStep) > 0.08 else { return }
-        lastWheelStep = Date()
-        if abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) {
-            if event.scrollingDeltaY != 0 { model?.tap(event.scrollingDeltaY > 0 ? .up : .down) }
-        } else {
-            model?.tap(event.scrollingDeltaX > 0 ? .left : .right)
-        }
+        let now = Date()
+        if now.timeIntervalSince(lastWheelEvent) > 0.3 { wheelTravel = .zero }
+        lastWheelEvent = now
+        wheelTravel.dx += event.scrollingDeltaX
+        wheelTravel.dy += event.scrollingDeltaY
+        let vertical = abs(wheelTravel.dy) >= abs(wheelTravel.dx)
+        let distance = vertical ? wheelTravel.dy : wheelTravel.dx
+        guard distance != 0, !event.hasPreciseScrollingDeltas || abs(distance) >= 20 else { return }
+        wheelTravel = .zero
+        guard now.timeIntervalSince(lastWheelStep) > 0.08 else { return }
+        lastWheelStep = now
+        model?.tap(vertical ? (distance > 0 ? .up : .down) : (distance > 0 ? .left : .right))
     }
 }

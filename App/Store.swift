@@ -4,7 +4,8 @@ import Security
 
 /// Pairings live in the login Keychain, one item per Apple TV.
 enum CredentialStore {
-    private static let service = "io.github.trthomps.tv-remote.pairing"
+    /// Follows the bundle ID, so development builds keep their own pairings.
+    private static let service = (Bundle.main.bundleIdentifier ?? "io.github.trthomps.tv-remote") + ".pairing"
     /// Debug sessions against fake-apple-tv never touch the Keychain.
     private static var memory: [String: Credentials]? = Debug.host == nil ? nil : [:]
 
@@ -12,13 +13,28 @@ enum CredentialStore {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: device]
     }
 
-    static func load(_ device: String) -> Credentials? {
+    private static func failure(_ status: OSStatus, _ what: String) -> NSError {
+        NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [
+            NSLocalizedDescriptionKey: "\(what): \(SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)")",
+        ])
+    }
+
+    /// Whether a pairing is stored. Doesn't read the secret, so it never makes macOS ask for permission.
+    static func isPaired(_ device: String) -> Bool {
+        if let memory { return memory[device] != nil }
+        return SecItemCopyMatching(query(device) as CFDictionary, nil) != errSecItemNotFound
+    }
+
+    /// Nil if there's no pairing. Throws if there is one but it can't be read.
+    static func load(_ device: String) throws -> Credentials? {
         if let memory { return memory[device] }
         var query = query(device)
         query[kSecReturnData] = true
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-        return try? JSONDecoder().decode(Credentials.self, from: data)
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = item as? Data else { throw failure(status, "Couldn't read the pairing from your Keychain") }
+        return try JSONDecoder().decode(Credentials.self, from: data)
     }
 
     static func save(_ credentials: Credentials, for device: String) throws {
@@ -31,21 +47,26 @@ enum CredentialStore {
             item[kSecAttrLabel] = "TV Remote pairing"
             status = SecItemAdd(item as CFDictionary, nil)
         }
-        guard status == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [
-                NSLocalizedDescriptionKey: "Couldn't save the pairing to your Keychain: \(SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)")",
-            ])
-        }
+        guard status == errSecSuccess else { throw failure(status, "Couldn't save the pairing to your Keychain") }
     }
 
-    static func delete(_ device: String) {
+    static func delete(_ device: String) throws {
         if memory != nil { memory?[device] = nil; return }
-        SecItemDelete(query(device) as CFDictionary)
+        let status = SecItemDelete(query(device) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw failure(status, "Couldn't remove the pairing from your Keychain")
+        }
     }
 }
 
 enum Prefs {
-    private static let defaults = UserDefaults.standard
+    /// Debug sessions start from empty settings and leave the real ones alone.
+    private static let defaults: UserDefaults = {
+        let suite = "io.github.trthomps.tv-remote.debug-session"
+        guard Debug.host != nil, let defaults = UserDefaults(suiteName: suite) else { return .standard }
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
+    }()
 
     static var selectedDevice: String? {
         get { defaults.string(forKey: "selectedDevice") }

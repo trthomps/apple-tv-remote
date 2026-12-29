@@ -20,12 +20,14 @@ final class RemoteModel {
     private(set) var devices: [TVDevice] = []
     private(set) var selected: TVDevice?
     private(set) var phase: Phase = .searching
-    private(set) var networkProblem: String?
+    private(set) var networkProblem: BrowsingProblem?
     private(set) var isAwake: Bool?
     private(set) var canMute = false
     private(set) var isMuted = false
     private(set) var apps: [TVApp] = []
     private(set) var keyboardActive = false
+    /// The TV's text field is for a password.
+    private(set) var keyboardSecure = false
     /// Mirrors the text field focused on the TV.
     var text = "" { didSet { if text != oldValue, !applyingRemoteText { connection?.replaceText(oldValue, with: text) } } }
 
@@ -33,7 +35,17 @@ final class RemoteModel {
     @ObservationIgnored private var connection: RemoteConnection?
     @ObservationIgnored private var pairing: PairingAttempt?
     @ObservationIgnored private var browser: TVBrowser?
-    @ObservationIgnored private var volumeBeforeMute = 0.3
+    /// Volume before muting, by TV. Outlives connections, so a TV can be unmuted after reconnecting.
+    @ObservationIgnored private var volumeBeforeMute: [String: Double] = [:]
+    /// The selected TV is standing in for the preferred one, which hasn't been found yet.
+    @ObservationIgnored private var isStandIn = false
+    @ObservationIgnored private var selectedIsMissing = false
+    /// Why the last attempt or connection ended.
+    @ObservationIgnored private var lastError: Error?
+    /// The connection being made has already ended, before the attempt returned it.
+    @ObservationIgnored private var closedEarly: CompanionError?
+    /// Whether a `.failed` phase may clear up by itself when the TV shows up again.
+    @ObservationIgnored private var failedToConnect = false
     /// Bumped whenever the target changes, so results of older attempts are dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var attempt: Task<Void, Never>?
@@ -45,6 +57,14 @@ final class RemoteModel {
     @ObservationIgnored private var visible = false
 
     private var macName: String { Host.current().localizedName ?? "Mac" }
+
+    /// Searching or pairing, when leaving the remote for a moment shouldn't dismiss it.
+    var isSettingUp: Bool {
+        switch phase {
+        case .searching, .unpaired, .startingPairing, .enteringPIN, .checkingPIN: true
+        case .connecting, .connected, .failed: false
+        }
+    }
 
     init() {
         if let host = Debug.host {
@@ -64,38 +84,49 @@ final class RemoteModel {
     private func found(_ list: [TVDevice]) {
         devices = list
         if let current = selected {
+            if isStandIn, let preferred = list.first(where: { $0.id == Prefs.selectedDevice }) { return select(preferred, remember: false) }
             // Keep the selection while its TV is briefly missing, and pick up new addresses and names.
-            guard let updated = list.first(where: { $0.id == current.id }) else { return }
+            guard let updated = list.first(where: { $0.id == current.id }) else { selectedIsMissing = true; return }
+            // This runs for every change to any Apple device nearby, so only react to news about this TV.
+            let isBack = selectedIsMissing || updated.endpoint != current.endpoint
+            selectedIsMissing = false
             selected = updated
-            if case .failed = phase, visible { connect() }
-        } else if let device = list.first(where: { $0.id == Prefs.selectedDevice })
-                    ?? list.first(where: { CredentialStore.load($0.id) != nil }) ?? list.first {
+            if isBack, case .failed = phase, failedToConnect, visible { retry() }
+        } else if let device = bestDevice() {
             // Give the preferred TV a moment to show up before settling for another one.
             if Prefs.selectedDevice == nil || device.id == Prefs.selectedDevice { return select(device, remember: false) }
             Task {
                 try? await Task.sleep(for: .seconds(2))
-                if selected == nil, let fallback = devices.first(where: { $0.id == Prefs.selectedDevice }) ?? devices.first {
-                    select(fallback, remember: false)
-                }
+                guard selected == nil, let device = bestDevice() else { return }
+                select(device, remember: false)
+                isStandIn = device.id != Prefs.selectedDevice
             }
         }
     }
 
+    /// The preferred TV if it's there, else a paired one, else any.
+    private func bestDevice() -> TVDevice? {
+        devices.first { $0.id == Prefs.selectedDevice } ?? devices.first { CredentialStore.isPaired($0.id) } ?? devices.first
+    }
+
     func select(_ device: TVDevice, remember: Bool = true) {
         if remember { Prefs.selectedDevice = device.id }
+        isStandIn = false
         guard device.id != selected?.id else { return }
         disconnect()
         selected = device
+        selectedIsMissing = false
         apps = []
         isAwake = nil
         retries = 0
-        phase = CredentialStore.load(device.id) == nil ? .unpaired : .connecting
+        lastError = nil
+        phase = CredentialStore.isPaired(device.id) ? .connecting : .unpaired
         if visible { connect() }
     }
 
-    func forgetSelected() {
+    func forgetSelected() throws {
         guard let selected else { return }
-        CredentialStore.delete(selected.id)
+        try CredentialStore.delete(selected.id)
         disconnect()
         phase = .unpaired
     }
@@ -113,7 +144,10 @@ final class RemoteModel {
     func remoteHidden() {
         visible = false
         releaseAll()
-        if case .enteringPIN = phase { cancelPairing() }
+        switch phase {
+        case .startingPairing, .enteringPIN: cancelPairing()  // also takes the code off the TV
+        default: break
+        }
         disconnectWhenIdle()
     }
 
@@ -134,8 +168,15 @@ final class RemoteModel {
         case .startingPairing, .enteringPIN, .checkingPIN: return
         default: break
         }
-        guard let credentials = CredentialStore.load(device.id) else { phase = .unpaired; return }
+        let credentials: Credentials
+        do {
+            guard let stored = try CredentialStore.load(device.id) else { phase = .unpaired; return }
+            credentials = stored
+        } catch {
+            return fail(error)
+        }
         phase = .connecting
+        closedEarly = nil
         let generation = generation
         attempt = Task { [self] in
             do {
@@ -146,16 +187,19 @@ final class RemoteModel {
                 }
                 guard generation == self.generation else { return opened.close() }
                 attempt = nil
+                if let closedEarly { return lost(closedEarly) }
                 connection = opened
                 phase = .connected
                 retries = 0
+                lastError = nil
+                checkMute()
                 if !visible { disconnectWhenIdle() }
-                if let list = try? await opened.apps(), generation == self.generation { apps = list }
+                Task { if let list = try? await opened.apps(), generation == self.generation { apps = list } }
             } catch {
                 guard generation == self.generation else { return }
                 attempt = nil
                 if error as? CompanionError == .notPaired {
-                    phase = .failed(CompanionError.notPaired.localizedDescription)
+                    fail(error)
                 } else {
                     lost(error)
                 }
@@ -177,6 +221,7 @@ final class RemoteModel {
         connection = nil
         held = []
         keyboardActive = false
+        keyboardSecure = false
         canMute = false
         isMuted = false
         setRemoteText("")
@@ -185,10 +230,10 @@ final class RemoteModel {
     private func lost(_ error: Error) {
         generation += 1
         resetSession()
-        guard visible, retries < 3 else {
-            phase = visible ? .failed(error.localizedDescription) : .connecting
-            return
-        }
+        lastError = error
+        guard visible else { phase = .connecting; return }
+        // Reconnecting after a drop is worth a few tries. Finding the TV unreachable to begin with isn't.
+        guard retries < 3, retries > 0 || error as? CompanionError != .unreachable else { return fail(error, connecting: true) }
         retries += 1
         phase = .connecting
         let generation = generation, delay = retries
@@ -200,6 +245,12 @@ final class RemoteModel {
         }
     }
 
+    private func fail(_ error: Error, connecting: Bool = false) {
+        lastError = error
+        failedToConnect = connecting
+        phase = .failed(error.localizedDescription)
+    }
+
     func retry() {
         retries = 0
         connect()
@@ -209,16 +260,20 @@ final class RemoteModel {
         guard eventGeneration == generation else { return }
         switch event {
         case .power(let on): isAwake = on
-        case .volumeControl(let available): canMute = available
-        case .keyboardShown(let current):
+        case .volumeControl(let available):
+            canMute = available
+            checkMute()
+        case .keyboardShown(let current, let secure):
             setRemoteText(current)
+            keyboardSecure = secure
             keyboardActive = true
         case .keyboardHidden:
             keyboardActive = false
+            keyboardSecure = false
             setRemoteText("")
         case .closed(let error):
-            // While still connecting, the attempt itself reports the failure.
-            if connection != nil { lost(error) }
+            // While still connecting, the attempt deals with it.
+            if connection != nil { lost(error) } else { closedEarly = error }
         }
     }
 
@@ -233,6 +288,7 @@ final class RemoteModel {
     func startPairing() {
         guard let device = selected else { return }
         disconnect()
+        isStandIn = false
         phase = .startingPairing
         let generation = generation
         Task {
@@ -242,7 +298,7 @@ final class RemoteModel {
                 pairing = begun
                 phase = .enteringPIN(error: nil)
             } catch {
-                if generation == self.generation { phase = .failed(error.localizedDescription) }
+                if generation == self.generation { fail(error) }
             }
         }
     }
@@ -263,23 +319,24 @@ final class RemoteModel {
             } catch CompanionError.wrongPIN {
                 // Each code is good for one try, so ask the TV for a new one.
                 guard generation == self.generation else { return }
+                guard visible else { return cancelPairing() }  // nobody is there to type it
                 do {
                     let again = try await PairingAttempt.begin(endpoint: device.endpoint)
                     guard generation == self.generation else { return again.cancel() }
                     self.pairing = again
-                    phase = .enteringPIN(error: "That code wasn't right. Enter the new one.")
+                    if visible { phase = .enteringPIN(error: "That code wasn't right. Enter the new one.") } else { cancelPairing() }
                 } catch {
-                    if generation == self.generation { phase = .failed(error.localizedDescription) }
+                    if generation == self.generation { fail(error) }
                 }
             } catch {
-                if generation == self.generation { phase = .failed(error.localizedDescription) }
+                if generation == self.generation { fail(error) }
             }
         }
     }
 
     func cancelPairing() {
         disconnect()
-        phase = selected.map { CredentialStore.load($0.id) == nil } == false ? .connecting : .unpaired
+        phase = selected.map { CredentialStore.isPaired($0.id) } == true ? .connecting : .unpaired
         if visible { connect() }
     }
 
@@ -287,6 +344,7 @@ final class RemoteModel {
 
     func press(_ button: RemoteButton) {
         guard let connection, held.insert(button).inserted else { return }
+        noteUse(of: button)
         connection.button(button, down: true)
     }
 
@@ -297,27 +355,54 @@ final class RemoteModel {
 
     func releaseAll() { held.forEach(release) }
 
-    func tap(_ button: RemoteButton) { perform { try await $0.tap(button) } }
+    func tap(_ button: RemoteButton) {
+        noteUse(of: button)
+        perform { try await $0.tap(button) }
+    }
 
-    func touch(_ phase: TouchPhase, _ point: CGPoint) { connection?.touch(phase, x: point.x, y: point.y) }
+    private func noteUse(of button: RemoteButton) {
+        isStandIn = false  // someone is using this TV, so don't switch away from it
+        if button == .volumeUp { isMuted = false }
+    }
+
+    func touch(_ phase: TouchPhase, _ point: CGPoint) {
+        isStandIn = false
+        connection?.touch(phase, x: point.x, y: point.y)
+    }
 
     func skip(_ seconds: Double) { perform { try await $0.skip(seconds: seconds) } }
 
     func launch(_ app: TVApp) { perform { try await $0.launch(app) } }
 
     func togglePower() {
-        let on = isAwake == false
-        perform { try await $0.setPower(on: on) }
+        // If it isn't known, waking is the harmless guess.
+        let on = isAwake != true
+        perform { [self] in
+            try await $0.setPower(on: on)
+            isAwake = on
+        }
     }
+
+    /// If the TV was muted before this connection, finds out whether it still is.
+    private func checkMute() {
+        guard canMute, !isMuted, let id = selected?.id, volumeBeforeMute[id] != nil else { return }
+        perform { [self] in isMuted = try await $0.volume().map(Self.isSilent) ?? false }
+    }
+
+    private static func isSilent(_ level: Double) -> Bool { level < 0.005 }
 
     /// There's no mute button in the protocol, so this drops the volume to zero and puts it back.
     func toggleMute() {
+        guard let id = selected?.id else { return }
         perform { [self] in
-            if isMuted {
-                try await $0.setVolume(volumeBeforeMute)
+            // Goes by the actual volume, which other remotes can change too.
+            guard let level = try await $0.volume() else { return }
+            if Self.isSilent(level) {
+                try await $0.setVolume(volumeBeforeMute[id] ?? 0.3)
+                volumeBeforeMute[id] = nil
                 isMuted = false
-            } else if let level = try await $0.volume(), level > 0 {
-                volumeBeforeMute = level
+            } else {
+                volumeBeforeMute[id] = level
                 try await $0.setVolume(0)
                 isMuted = true
             }
@@ -337,13 +422,29 @@ final class RemoteModel {
     /// For the Control Center button, which may fire before anything is connected.
     func playPauseInBackground() async throws {
         let deadline = ContinuousClock.now + .seconds(10)
-        while connection == nil {
-            connect()
-            if phase == .unpaired { throw CompanionError.notPaired }
-            guard ContinuousClock.now < deadline else { throw CompanionError.timedOut }
+        lastError = nil
+        while true {
+            // Never acts on a TV that's only standing in for the one last used.
+            if let connection, !isStandIn {
+                try await connection.tap(.playPause)
+                if !visible { disconnectWhenIdle() }
+                return
+            }
+            if let error = lastError, attempt == nil {
+                // Trying again can't help if the TV forgot this Mac or the Keychain can't be read.
+                guard let reason = error as? CompanionError, reason != .notPaired else { throw error }
+                guard ContinuousClock.now + .seconds(1) < deadline else { throw error }
+                try await Task.sleep(for: .seconds(1))
+                lastError = nil
+            }
+            guard ContinuousClock.now < deadline else {
+                throw selected == nil || isStandIn ? CompanionError.notFound : CompanionError.timedOut
+            }
+            if selected != nil, !isStandIn {
+                connect()
+                if phase == .unpaired { throw CompanionError.notPaired }
+            }
             try await Task.sleep(for: .milliseconds(50))
         }
-        try await connection?.tap(.playPause)
-        if !visible { disconnectWhenIdle() }
     }
 }

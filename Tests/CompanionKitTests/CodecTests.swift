@@ -12,11 +12,30 @@ final class CodecTests: XCTestCase {
     func testSRPMatchesPython() throws {
         let v = try vectors()
         XCTAssertEqual(Field3072.prime, v["N"])
-        let client = try XCTUnwrap(SRP.Client(pin: "1234", salt: v["salt"]!, serverPublic: v["B"]!, privateKey: v["a"]!))
-        XCTAssertEqual(client.publicKey, v["A"])
-        XCTAssertEqual(client.key, v["K"])
-        XCTAssertEqual(client.proof, v["M1"])
-        XCTAssertEqual(client.expectedServerProof, v["M2"])
+        // The "short" exchanges have public keys, and a shared secret, that start with a zero byte.
+        for set in ["", "shortKeys.", "shortSecret."] {
+            let client = try XCTUnwrap(SRP.Client(pin: "1234", salt: v["salt"]!, serverPublic: v[set + "B"]!, privateKey: v[set + "a"]!))
+            XCTAssertEqual(client.publicKey, v[set + "A"], set)
+            XCTAssertEqual(client.key, v[set + "K"], set)
+            XCTAssertEqual(client.proof, v[set + "M1"], set)
+            XCTAssertEqual(client.expectedServerProof, v[set + "M2"], set)
+            XCTAssertTrue(client.accepts(serverProof: v[set + "M2"]), set)
+            XCTAssertFalse(client.accepts(serverProof: v[set + "M1"]), set)
+            XCTAssertFalse(client.accepts(serverProof: nil), set)
+        }
+        XCTAssertEqual(v["shortKeys.A"]?.first, 0)
+        XCTAssertEqual(v["shortKeys.B"]?.first, 0)
+    }
+
+    func testSwipesOfAnyLength() {
+        var swipe = Swipe()
+        XCTAssertEqual(swipe.move(dx: 0, dy: 0), [])
+        XCTAssertEqual(swipe.move(dx: 0, dy: 100), [.init(.began, Swipe.center), .init(.moved, CGPoint(x: 500, y: 600))])
+        // Reaching the edge lifts the finger there, and more scrolling starts over in the middle.
+        XCTAssertEqual(swipe.move(dx: 0, dy: 900), [.init(.moved, CGPoint(x: 500, y: 1000)), .init(.ended, CGPoint(x: 500, y: 1000))])
+        XCTAssertEqual(swipe.end(), [])
+        XCTAssertEqual(swipe.move(dx: 0, dy: -50), [.init(.began, Swipe.center), .init(.moved, CGPoint(x: 500, y: 450))])
+        XCTAssertEqual(swipe.end(), [.init(.ended, CGPoint(x: 500, y: 450))])
     }
 
     func testSRPRejectsBadServerKeys() {

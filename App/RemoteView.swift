@@ -53,11 +53,11 @@ struct RemoteView: View {
                     .help("Open an app")
                     .accessibilityLabel("Apps")
                 Button(action: model.togglePower) {
-                    Image(systemName: "power").foregroundStyle(model.isAwake == false ? Color.secondary : .green)
+                    Image(systemName: "power").foregroundStyle(model.isAwake == true ? .green : Color.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(model.isAwake == false ? "Wake" : "Sleep")
-                .accessibilityLabel(model.isAwake == false ? "Wake Apple TV" : "Put Apple TV to sleep")
+                .help(model.isAwake == true ? "Sleep" : "Wake")
+                .accessibilityLabel(model.isAwake == true ? "Put Apple TV to sleep" : "Wake Apple TV")
             }
             Button(action: openMenu) { Image(systemName: "ellipsis") }
                 .buttonStyle(.plain)
@@ -88,7 +88,13 @@ private struct ControlsView: View {
         VStack(spacing: 14) {
             touchpad
             if model.keyboardActive {
-                TextField("Type on the TV", text: $model.text)
+                Group {
+                    if model.keyboardSecure {
+                        SecureField("Password for the TV", text: $model.text)
+                    } else {
+                        TextField("Type on the TV", text: $model.text)
+                    }
+                }
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 12).frame(height: 32)
                     .background(.white.opacity(0.12), in: .capsule)
@@ -194,16 +200,30 @@ extension RoundButton where S == Circle {
 // MARK: - Setup
 
 private struct SearchingView: View {
-    let problem: String?
+    let problem: BrowsingProblem?
     var body: some View {
         VStack(spacing: 12) {
-            ProgressView().controlSize(.small)
-            Text("Looking for Apple TVs…").font(.callout)
-            Text(problem ?? "If nothing shows up, check that TV Remote is allowed under System Settings › Privacy & Security › Local Network.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if problem == .accessDenied {
+                Image(systemName: "network.slash").font(.system(size: 28)).foregroundStyle(.orange)
+                Text("TV Remote isn't allowed to look for Apple TVs").font(.callout).multilineTextAlignment(.center)
+                note("Turn it on under System Settings › Privacy & Security › Local Network.")
+                Button("Open System Settings") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork")!)
+                }
+                .buttonStyle(.borderedProminent)
+            } else {
+                ProgressView().controlSize(.small)
+                Text("Looking for Apple TVs…").font(.callout)
+                note("If nothing shows up, check that TV Remote is allowed under System Settings › Privacy & Security › Local Network.")
+                if let problem { note(problem.message) }
+            }
         }
         .frame(maxHeight: .infinity)
     }
+}
+
+private func note(_ text: String) -> some View {
+    Text(text).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
 }
 
 private struct PairPrompt: View {

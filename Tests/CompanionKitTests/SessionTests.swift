@@ -91,6 +91,44 @@ final class SessionTests: XCTestCase {
         remote.close()
     }
 
+    func testEmptyAndPasswordFields() async throws {
+        let remote = try await connect(pair())
+        tv.setKeyboard("")
+        try await eventually("empty field") { events.all.contains(.keyboardShown(text: "")) }
+        tv.setKeyboard("hunter2", secure: true)
+        try await eventually("password field") { events.all.last == .keyboardShown(text: "hunter2", secure: true) }
+        remote.close()
+    }
+
+    /// Optional setup steps that get no answer must not hold up the connection.
+    func testConnectsWhenOptionalStepsAreIgnored() async throws {
+        let credentials = try await pair()
+        tv.ignore(["TVRCSessionStart", "_tiStart", "FetchAttentionState"])
+        let start = ContinuousClock.now
+        let remote = try await connect(credentials)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(2))
+        try await remote.tap(.up)
+        remote.close()
+    }
+
+    func testTapReleasesWithoutAnAnswerToThePress() async throws {
+        let remote = try await connect(pair())
+        tv.ignore(["_hidC"])
+        let tap = Task { try await remote.tap(.select) }
+        try await eventually("release") { tv.snapshot.buttons == ["select"] }
+        remote.close()
+        _ = await tap.result
+    }
+
+    func testRefusedConnectionFailsSoon() async throws {
+        let endpoint = tv.endpoint
+        tv.stop()
+        try await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now
+        await expectError(.unreachable) { try await CompanionSession(endpoint: endpoint).open() }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(4))
+    }
+
     func testWrongPINThenRight() async throws {
         await expectError(.wrongPIN) { _ = try await PairingAttempt.begin(endpoint: tv.endpoint).finish(pin: "9999", name: "x") }
         try await connect(pair()).close()

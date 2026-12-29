@@ -13,6 +13,7 @@ public indirect enum BPlist: Equatable, Sendable {
 
     public subscript(key: String) -> BPlist? { if case .dict(let d) = self { d[key] } else { nil } }
     public var stringValue: String? { if case .string(let v) = self { v } else { nil } }
+    public var intValue: Int64? { if case .int(let v) = self { v } else { nil } }
     public var dataValue: Data? { if case .data(let v) = self { v } else { nil } }
 
     /// Follows `path` from `$top` through a keyed archive's object table.
@@ -21,7 +22,8 @@ public indirect enum BPlist: Equatable, Sendable {
         for key in path {
             guard var next = element[key] else { return nil }
             if case .uid(let index) = next {
-                guard objects.indices.contains(index) else { return nil }
+                // Object 0 is the "$null" placeholder that stands for nil.
+                guard index != 0, objects.indices.contains(index) else { return nil }
                 next = objects[index]
             }
             element = next
