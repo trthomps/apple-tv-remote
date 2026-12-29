@@ -2,11 +2,14 @@
 # Builds "TV Remote.app" into ./build. Needs Xcode 26 or later and xcodegen.
 # With --dev it builds "TV Remote Dev.app", which has its own bundle ID. Control Center gets confused
 # by two copies of one app, so only the installed copy may have the real ID.
+# With --release it builds for Intel Macs too, and with the signing timestamp that notarization needs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP_ID="io.github.trthomps.tv-remote"
 APP_NAME="TV Remote"
+ARCHS="$(uname -m)"; TIMESTAMP="--timestamp=none"
+if [[ "${1:-}" == "--release" ]]; then ARCHS="arm64 x86_64"; TIMESTAMP="--timestamp"; fi
 if [[ "${1:-}" == "--dev" ]]; then APP_ID+=".dev"; APP_NAME+=" Dev"; fi
 APP="build/$APP_NAME.app"
 # Control Center only loads extensions from properly signed apps, and a stable identity keeps
@@ -21,7 +24,7 @@ fi
 
 xcodegen generate --quiet
 xcodebuild -project TVRemote.xcodeproj -scheme TVRemote -configuration Release \
-  -derivedDataPath build/DerivedData -destination 'generic/platform=macOS' ARCHS="$(uname -m)" \
+  -derivedDataPath build/DerivedData -destination 'generic/platform=macOS' ARCHS="$ARCHS" ONLY_ACTIVE_ARCH=NO \
   APP_ID="$APP_ID" APP_NAME="$APP_NAME" -quiet build
 
 rm -rf "$APP" build/AppIcon.iconset
@@ -31,9 +34,9 @@ mv build/DerivedData/Build/Products/Release/TVRemote.app "$APP"
 mkdir -p "$APP/Contents/Resources"
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 
-codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" \
+codesign --force --options runtime "$TIMESTAMP" --sign "$SIGN_IDENTITY" \
   --entitlements Controls/Controls.entitlements "$APP/Contents/PlugIns/TVRemoteControls.appex"
-codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" \
+codesign --force --options runtime "$TIMESTAMP" --sign "$SIGN_IDENTITY" \
   --entitlements App/App.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
 echo "Built $APP"

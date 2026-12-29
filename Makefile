@@ -4,7 +4,7 @@ APP := build/TV Remote.app
 DEV_APP := build/TV Remote Dev.app
 INSTALL_DIR ?= $(HOME)/Applications
 
-.PHONY: app install run test ui-tour fake probe clean
+.PHONY: app install run test ui-tour fake probe dmg clean
 
 app:
 	./scripts/build-app.sh --dev
@@ -36,6 +36,10 @@ fake:
 # Checks that the Apple TVs on your network answer. Shows nothing on the TVs.
 probe: app
 	"$(DEV_APP)/Contents/MacOS/TVRemote" --probe
+
+# A disk image for other people's Macs. Needs a Developer ID certificate; see the script.
+dmg:
+	./scripts/make-dmg.sh
 
 clean:
 	rm -rf .build build TVRemote.xcodeproj

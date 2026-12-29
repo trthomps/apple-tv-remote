@@ -2,11 +2,13 @@
 
 An Apple TV remote for the Mac that opens from Control Center or the menu bar, like the one on iPhone.
 
+This is an unofficial project. It isn't made, endorsed or supported by Apple.
+
 <img src="docs/remote.png" width="264" alt="The remote: touchpad, what's playing, Back, TV, play/pause, mute and volume">
 
 ## Install
 
-Requires macOS 26+, Xcode 26+ and [xcodegen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+Runs on macOS 26 or later. To build it you need Xcode 26+ and [xcodegen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```sh
 make install      # builds "TV Remote.app", moves it to ~/Applications, launches it
@@ -41,11 +43,16 @@ The build signs with the first Developer ID or Apple Development certificate in 
 
 ## Limitations
 
+- **Tested on little hardware:** an Apple TV 4K (3rd generation) with tvOS 27.2.1, from a Mac with macOS 27. Others may work, but nobody has checked.
 - **If the TV refuses AirPlay**, for example because access is restricted in its settings, only the title and play state show. The Companion protocol has little else.
 - **Mute may need a recent tvOS.** It uses the button number in Apple's current software, which older versions may take for Page Up.
 - **The remote can't tell whether the sound is muted**, and with HDMI-CEC the TV set or receiver decides what Mute does. On some, only volume up or down brings the sound back. An Apple TV that controls the volume by infrared can't change it for this app, because only its own remote sends infrared.
 - **Touch screens are untested.** The code follows Apple's documentation, but nobody has tried it with a real finger yet.
 - Apple doesn't document the protocol, so a tvOS update could break it.
+
+## Security
+
+Pairing gives this Mac control of your Apple TV until you choose Forget. The keys are stored only in your login Keychain. The pairing code, including the SRP key exchange, was written for this project and hasn't had a security audit. Its big-number arithmetic isn't constant-time.
 
 ## How it works
 
@@ -57,6 +64,15 @@ make ui-tour    # drives the real app through every screen against the fake one
 make fake       # just the fake Apple TV
 make probe      # checks that your real Apple TVs answer; shows nothing on them
 make run        # builds and opens a development copy
+make dmg        # a signed and notarized disk image; needs a Developer ID certificate
 ```
 
-Everything except `make install` builds "TV Remote Dev", which has its own bundle ID, settings and pairings, so it never gets mixed up with the installed app.
+Everything except `make install` and `make dmg` builds "TV Remote Dev", which has its own bundle ID, settings and pairings, so it never gets mixed up with the installed app.
+
+## Contributing
+
+Bug reports and pull requests are welcome, though this is a spare-time project and answers may take a while. Please say which Apple TV, tvOS and macOS versions you have, and run `make test` and `make ui-tour` before you send a change.
+
+## License
+
+[MIT](LICENSE). Apple TV, tvOS, Siri and Mac are trademarks of Apple Inc.
