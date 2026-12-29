@@ -1,10 +1,32 @@
 # TV Remote
 
+[![CI](https://github.com/trthomps/apple-tv-remote/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/trthomps/apple-tv-remote/actions/workflows/ci.yml)
+
 An Apple TV remote for the Mac that opens from Control Center or the menu bar, like the one on iPhone.
 
 This is an unofficial project. It isn't made, endorsed or supported by Apple.
 
-<img src="docs/remote.png" width="264" alt="The remote: touchpad, what's playing, Back, TV, play/pause, mute and volume">
+<p>
+<img src="docs/remote.png" width="200" alt="The remote: touchpad, what's playing, Back, TV, play/pause, mute, volume, skip and Siri buttons">
+<img src="docs/siri.png" width="200" alt="Talking to Siri: the touchpad shows a waveform and says Listening">
+<img src="docs/typing.png" width="200" alt="Typing on the TV: a text field under the touchpad">
+<img src="docs/pairing.png" width="200" alt="Pairing: a field for the code that's on the TV">
+</p>
+
+## Features
+
+- **Opens from Control Center or the menu bar.** A second control plays or pauses without opening the remote.
+- **Stays out of the way.** The remote floats over your other windows and takes keys without switching away from the app you're in.
+- **Full touchpad and keyboard control.** Swipe, click or use the arrow keys. Holding a button or key holds it on the TV too.
+- **Siri** through your Mac's microphone.
+- **Typing on the TV** with your Mac's keyboard, passwords included.
+- **What's playing**, with artwork and progress, and buttons to skip 10 seconds back or forward.
+- **Apps and power.** Open any app on the TV, put the TV to sleep and wake it.
+- **Several Apple TVs.** Switch between them at the top of the remote, which remembers the one you chose.
+- **Quick to reopen.** It stays connected for two minutes after you close it, and reconnects if the connection drops.
+- **Accessibility and touch.** Controls are labeled for VoiceOver and sized for touch screens. Neither has been tested by someone who uses them.
+- **Updates itself** if you let it, and shows the release notes first.
+- **Private.** There's no account, pairings stay in your Keychain, and GitHub is the only thing on the internet that it contacts, for updates.
 
 ## Install
 
@@ -39,7 +61,9 @@ The build signs with the first Developer ID or Apple Development certificate in 
 - What's playing appears under the touchpad: title, show or artist, artwork and position, as far as the app on the TV provides them.
 - Siri answers on the TV. The first time, macOS asks whether TV Remote may use the microphone. Hold the button, and talk once the remote says “Listening…”. It listens only until you let go, and what you say goes to the TV, which handles it like anything said into its own remote.
 - When a text field is focused on the TV, a field appears in the remote and what you type goes straight to the TV. Passwords are hidden as you type.
+- The menu with the TV's name switches between Apple TVs. Each one has to be paired once.
 - The grid button lists the TV's apps. The power button sleeps and wakes it.
+- The buttons next to the microphone skip 10 seconds back and forward, in apps that support it.
 - On a Mac with a touch screen, a finger works like the trackpad: swipe, tap or hold on the touchpad, and hold the microphone button for Siri.
 - **⋯** (or right-clicking the menu bar icon) has Keep Open, Open at Login, Forget and Check for Updates.
 - TV Remote asks whether it may check GitHub for new versions once a day. An update shows its release notes before you install it, and you can let later ones install by themselves. If one turns up while you're doing something else, there's an orange dot on **⋯**.
@@ -51,6 +75,9 @@ The build signs with the first Developer ID or Apple Development certificate in 
 - **Mute may need a recent tvOS.** It uses the button number in Apple's current software, which older versions may take for Page Up.
 - **The remote can't tell whether the sound is muted**, and with HDMI-CEC the TV set or receiver decides what Mute does. On some, only volume up or down brings the sound back. An Apple TV that controls the volume by infrared can't change it for this app, because only its own remote sends infrared.
 - **Touch screens are untested.** The code follows Apple's documentation, but nobody has tried it with a real finger yet.
+- **The sound stays on the TV.** There's no private listening through the Mac or its headphones.
+- **It can't control a TV set directly.** Turning the set itself on and off depends on HDMI-CEC between it and the Apple TV.
+- **Only on your local network.** The Mac and the Apple TV have to be able to reach each other there.
 - Apple doesn't document the protocol, so a tvOS update could break it.
 
 ## Security
