@@ -8,7 +8,9 @@ This is an unofficial project. It isn't made, endorsed or supported by Apple.
 
 ## Install
 
-Runs on macOS 26 or later. To build it you need Xcode 26+ and [xcodegen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+Runs on macOS 26 or later. [Download the latest DMG](https://github.com/trthomps/apple-tv-remote/releases/latest), open it and drag TV Remote to Applications.
+
+To build it yourself you need Xcode 26+ and [xcodegen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```sh
 make install      # builds "TV Remote.app", moves it to ~/Applications, launches it
@@ -64,7 +66,7 @@ make ui-tour    # drives the real app through every screen against the fake one
 make fake       # just the fake Apple TV
 make probe      # checks that your real Apple TVs answer; shows nothing on them
 make run        # builds and opens a development copy
-make dmg        # a signed and notarized disk image; needs a Developer ID certificate
+make dmg        # a disk image with the notarized app; needs a Developer ID certificate
 ```
 
 Everything except `make install` and `make dmg` builds "TV Remote Dev", which has its own bundle ID, settings and pairings, so it never gets mixed up with the installed app.

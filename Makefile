@@ -37,7 +37,7 @@ fake:
 probe: app
 	"$(DEV_APP)/Contents/MacOS/TVRemote" --probe
 
-# A disk image for other people's Macs. Needs a Developer ID certificate; see the script.
+# A disk image for other people's Macs. Sends the app to Apple to be notarized; see the script.
 dmg:
 	./scripts/make-dmg.sh
 
