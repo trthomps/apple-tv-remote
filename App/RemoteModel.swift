@@ -23,7 +23,7 @@ final class RemoteModel {
     /// The version of an update that was found in the background and not shown yet.
     var waitingUpdate: String?
     private(set) var networkProblem: BrowsingProblem?
-    private(set) var isAwake: Bool?
+    private(set) var isAwake: Bool? { didSet { if isAwake != oldValue { updateMacNowPlaying() } } }
     private(set) var apps: [TVApp] = []
     private(set) var nowPlaying: NowPlaying?
     private(set) var artwork: NSImage?
@@ -32,6 +32,18 @@ final class RemoteModel {
     private(set) var keyboardSecure = false
     /// Mirrors the text field focused on the TV.
     var text = "" { didSet { if text != oldValue, !applyingRemoteText { connection?.replaceText(oldValue, with: text) } } }
+
+    /// Whether the Mac's Now Playing controls show what's on the TV. For that it stays connected while the remote is closed.
+    var showsInNowPlaying = Prefs.showsInNowPlaying {
+        didSet {
+            guard showsInNowPlaying != oldValue else { return }
+            Prefs.showsInNowPlaying = showsInNowPlaying
+            updateMacNowPlaying()
+            if visible { return }
+            disconnectWhenIdle()  // or not, if it's on now
+            connectInBackground()
+        }
+    }
 
     let siri = Debug.tourFolder == nil ? Siri() : Siri(source: ToneSource(), needsPermission: false)
 
@@ -52,6 +64,9 @@ final class RemoteModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var attempt: Task<Void, Never>?
     @ObservationIgnored private var idle: Task<Void, Never>?
+    /// The wait before the next try to connect while the remote is closed.
+    @ObservationIgnored private var background: Task<Void, Never>?
+    @ObservationIgnored private(set) lazy var macNowPlaying = MacNowPlaying { [weak self] in self?.perform($0) }
     @ObservationIgnored private var taps: Task<Void, Never>?
     @ObservationIgnored private var retries = 0
     @ObservationIgnored private var held: Set<RemoteButton> = []
@@ -97,15 +112,15 @@ final class RemoteModel {
             let isBack = selectedIsMissing || updated.endpoint != current.endpoint
             selectedIsMissing = false
             selected = updated
-            if isBack, case .failed = phase, failedToConnect, visible { retry() }
+            guard isBack else { return }
+            if case .failed = phase, failedToConnect, visible { retry() } else if !visible { connectInBackground() }
         } else if let device = bestDevice() {
             // Give the preferred TV a moment to show up before settling for another one.
             if Prefs.selectedDevice == nil || device.id == Prefs.selectedDevice { return select(device, remember: false) }
             Task {
                 try? await Task.sleep(for: .seconds(2))
                 guard selected == nil, let device = bestDevice() else { return }
-                select(device, remember: false)
-                isStandIn = device.id != Prefs.selectedDevice
+                select(device, remember: false, standIn: device.id != Prefs.selectedDevice)
             }
         }
     }
@@ -115,11 +130,12 @@ final class RemoteModel {
         devices.first { $0.id == Prefs.selectedDevice } ?? devices.first { CredentialStore.isPaired($0.id) } ?? devices.first
     }
 
-    func select(_ device: TVDevice, remember: Bool = true) {
+    func select(_ device: TVDevice, remember: Bool = true, standIn: Bool = false) {
         if remember { Prefs.selectedDevice = device.id }
-        isStandIn = false
+        isStandIn = standIn
         guard device.id != selected?.id else { return }
         disconnect()
+        macNowPlaying.forget()
         selected = device
         selectedIsMissing = false
         apps = []
@@ -127,7 +143,7 @@ final class RemoteModel {
         retries = 0
         lastError = nil
         phase = CredentialStore.isPaired(device.id) ? .connecting : .unpaired
-        if visible { connect() }
+        if visible { connect() } else { connectInBackground() }
     }
 
     func forgetSelected() throws {
@@ -142,6 +158,7 @@ final class RemoteModel {
     func remoteShown() {
         visible = true
         idle?.cancel()
+        background?.cancel()
         retries = 0
         connect()
     }
@@ -155,10 +172,25 @@ final class RemoteModel {
         default: break
         }
         disconnectWhenIdle()
+        connectInBackground()
+    }
+
+    /// Keeps trying for as long as "Show in Now Playing" needs the connection, less and less often.
+    private func connectInBackground(after delay: Double = 0) {
+        background?.cancel()
+        guard showsInNowPlaying else { return }
+        background = Task {
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard !Task.isCancelled, showsInNowPlaying, !visible, !isStandIn, let selected, CredentialStore.isPaired(selected.id) else { return }
+            // Trying again can't help if the TV forgot this Mac or the Keychain can't be read.
+            if case .failed = phase, !failedToConnect { return }
+            connect()
+        }
     }
 
     private func disconnectWhenIdle() {
         idle?.cancel()
+        if showsInNowPlaying { return }
         idle = Task {
             try? await Task.sleep(for: .seconds(120))
             if !Task.isCancelled, !visible, phase == .connected || phase == .connecting {
@@ -236,7 +268,11 @@ final class RemoteModel {
         generation += 1
         resetSession()
         lastError = error
-        guard visible else { phase = .connecting; return }
+        guard visible else {
+            phase = .connecting
+            retries += 1
+            return connectInBackground(after: min(pow(2, Double(retries)), 300))
+        }
         // Reconnecting after a drop is worth a few tries. Finding the TV unreachable to begin with isn't.
         guard retries < 3, retries > 0 || error as? CompanionError != .unreachable else { return fail(error, connecting: true) }
         retries += 1
@@ -246,7 +282,7 @@ final class RemoteModel {
             try? await Task.sleep(for: .milliseconds(500 * delay))
             guard generation == self.generation else { return }
             attempt = nil
-            if visible { connect() }
+            if visible { connect() } else { connectInBackground() }
         }
     }
 
@@ -283,6 +319,15 @@ final class RemoteModel {
     private func setNowPlaying(_ info: NowPlaying?) {
         if info?.artwork != nowPlaying?.artwork { artwork = info?.artwork.flatMap(NSImage.init(data:)) }
         nowPlaying = info
+        updateMacNowPlaying()
+    }
+
+    private func updateMacNowPlaying() {
+        if showsInNowPlaying, isAwake != false, let nowPlaying {
+            macNowPlaying.show(nowPlaying, artwork: artwork, from: selected?.name)
+        } else {
+            macNowPlaying.clear()
+        }
     }
 
     private func setRemoteText(_ value: String) {
@@ -345,7 +390,7 @@ final class RemoteModel {
     func cancelPairing() {
         disconnect()
         phase = selected.map { CredentialStore.isPaired($0.id) } == true ? .connecting : .unpaired
-        if visible { connect() }
+        if visible { connect() } else { connectInBackground() }
     }
 
     // MARK: Controls
@@ -388,6 +433,15 @@ final class RemoteModel {
     }
 
     func skip(_ seconds: Double) { perform { try await $0.skip(seconds: seconds) } }
+
+    /// From the Mac's Now Playing controls or its media keys. The TV only knows a button that does both.
+    func perform(_ command: MacNowPlaying.Command) {
+        switch command {
+        case .play where nowPlaying?.isPlaying == true, .pause where nowPlaying?.isPlaying == false: break
+        case .play, .pause, .toggle: tap(.playPause)
+        case .skip(let seconds): skip(seconds)
+        }
+    }
 
     func launch(_ app: TVApp) { perform { try await $0.launch(app) } }
 

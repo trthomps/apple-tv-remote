@@ -79,6 +79,12 @@ enum Prefs {
         set { defaults.set(newValue, forKey: "pinned") }
     }
 
+    /// Shows what the TV is playing in the Mac's Now Playing controls.
+    static var showsInNowPlaying: Bool {
+        get { defaults.bool(forKey: "showsInNowPlaying") }
+        set { defaults.set(newValue, forKey: "showsInNowPlaying") }
+    }
+
     /// Identifies this Mac to the Apple TV.
     static var installID: String {
         if let id = defaults.string(forKey: "installID") { return id }

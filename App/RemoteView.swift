@@ -266,18 +266,8 @@ private struct NowPlayingCard: View {
     let info: NowPlaying
     let artwork: NSImage?
 
-    private var title: String { info.title ?? info.appName ?? (info.isPlaying ? "Playing" : "Paused") }
-
-    private var details: String? {
-        var parts = [info.subtitle].compactMap { $0 }
-        switch (info.season, info.episode) {
-        case (let season?, let episode?): parts.append("S\(season), E\(episode)")
-        case (nil, let episode?): parts.append("Episode \(episode)")
-        default: break
-        }
-        if parts.isEmpty, title != info.appName, let app = info.appName { parts = [app] }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
+    private var title: String { info.displayTitle }
+    private var details: String? { info.displayDetails }
 
     var body: some View {
         HStack(spacing: 10) {
