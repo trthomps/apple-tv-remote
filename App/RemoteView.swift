@@ -134,8 +134,9 @@ private struct ControlsView: View {
                     }
                 }
             }
-            HStack(spacing: 34) {
+            HStack(spacing: 26) {
                 skip(-10, "gobackward.10", "Back 10 seconds")
+                hold(.siri, "mic.fill", "Hold to talk to Siri", width: 40, height: 40)
                 skip(10, "goforward.10", "Forward 10 seconds")
             }
         }
@@ -167,15 +168,16 @@ private struct ControlsView: View {
                 }
             }
             TouchSurface(model: model, finger: $finger)
+            SiriOverlay(siri: model.siri)
         }
         .clipShape(.rect(cornerRadius: 24))
         .frame(maxHeight: .infinity)
     }
 
     private func hold(_ button: RemoteButton, _ symbol: String, _ label: String,
-                      shape: some Shape = Circle(), height: CGFloat = 60) -> some View {
+                      shape: some Shape = Circle(), width: CGFloat = 60, height: CGFloat = 60) -> some View {
         Button {} label: { Image(systemName: symbol) }
-            .buttonStyle(RoundButton(shape: shape, height: height) { $0 ? model.press(button) : model.release(button) })
+            .buttonStyle(RoundButton(shape: shape, width: width, height: height) { $0 ? model.press(button) : model.release(button) })
             .help(label)
             .accessibilityLabel(label)
             .accessibilityAction { model.tap(button) }
@@ -187,6 +189,41 @@ private struct ControlsView: View {
             .foregroundStyle(.white.opacity(0.75))
             .help(label)
             .accessibilityLabel(label)
+    }
+}
+
+/// Over the touchpad while talking to Siri, or when that didn't work out.
+private struct SiriOverlay: View {
+    let siri: Siri
+
+    var body: some View {
+        ZStack {
+            if siri.isListening {
+                VStack(spacing: 10) {
+                    Image(systemName: "waveform", variableValue: min(0.25 + siri.level * 6, 1))
+                        .font(.system(size: 34, weight: .medium))
+                        .animation(.easeOut(duration: 0.12), value: siri.level)
+                    Text("Listening…").font(.system(size: 12, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black.opacity(0.55))
+                .accessibilityElement(children: .combine)
+                .allowsHitTesting(false)
+            } else if let notice = siri.notice {
+                VStack(spacing: 8) {
+                    Text(notice.text).font(.callout).multilineTextAlignment(.center)
+                    if notice == .microphoneDenied {
+                        Button("Open System Settings") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Microphone")!)
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black.opacity(0.55))
+                .allowsHitTesting(notice == .microphoneDenied)
+            }
+        }
     }
 }
 
@@ -265,13 +302,14 @@ private struct NowPlayingCard: View {
 /// Reports press and release separately, so holding a button on screen holds it on the TV.
 private struct RoundButton<S: Shape>: ButtonStyle {
     var shape: S
+    var width: CGFloat = 60
     var height: CGFloat = 60
     var onPress: ((Bool) -> Void)?
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 20, weight: .medium))
-            .frame(width: 60, height: height)
+            .font(.system(size: width / 3, weight: .medium))
+            .frame(width: width, height: height)
             .background(.white.opacity(configuration.isPressed ? 0.30 : 0.13), in: shape)
             .contentShape(shape)
             .onChange(of: configuration.isPressed) { _, pressed in onPress?(pressed) }

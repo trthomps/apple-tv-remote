@@ -163,6 +163,7 @@ final class RemotePanel: NSObject, NSWindowDelegate {
         default:
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "h": .home
+            case "s": .siri
             case "+", "=": .volumeUp
             case "-", "_": .volumeDown
             default: nil

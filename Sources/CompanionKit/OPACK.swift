@@ -4,6 +4,7 @@ import Foundation
 public indirect enum OPACK: Equatable, Sendable {
     case null
     case bool(Bool)
+    /// Negative numbers, which only the TV sends, are kept in two's complement.
     case int(UInt64)
     case double(Double)
     case string(String)
@@ -34,7 +35,7 @@ public indirect enum OPACK: Equatable, Sendable {
     }
     public var doubleValue: Double? {
         switch self {
-        case .int(let v): Double(v)
+        case .int(let v): Double(Int64(bitPattern: v))
         case .double(let v): v
         default: nil
         }
@@ -68,9 +69,10 @@ public indirect enum OPACK: Equatable, Sendable {
         case .int(let v):
             switch v {
             case ..<0x28: out.append(UInt8(v) + 8)
-            case ...0xFF: out.append(0x30); out.appendLE(v, bytes: 1)
-            case ...0xFFFF: out.append(0x31); out.appendLE(v, bytes: 2)
-            case ...0xFFFF_FFFF: out.append(0x32); out.appendLE(v, bytes: 4)
+            // These are signed, so 200 needs two bytes. In one it would be -56.
+            case ...0x7F: out.append(0x30); out.appendLE(v, bytes: 1)
+            case ...0x7FFF: out.append(0x31); out.appendLE(v, bytes: 2)
+            case ...0x7FFF_FFFF: out.append(0x32); out.appendLE(v, bytes: 4)
             default: out.append(0x33); out.appendLE(v, bytes: 8)
             }
         case .double(let v): out.append(0x36); out.appendLE(v.bitPattern, bytes: 8)
@@ -80,8 +82,7 @@ public indirect enum OPACK: Equatable, Sendable {
             case ...0x20: out.append(0x40 + UInt8(bytes.count))
             case ...0xFF: out.append(0x61); out.appendLE(UInt64(bytes.count), bytes: 1)
             case ...0xFFFF: out.append(0x62); out.appendLE(UInt64(bytes.count), bytes: 2)
-            case ...0xFF_FFFF: out.append(0x63); out.appendLE(UInt64(bytes.count), bytes: 3)
-            default: out.append(0x64); out.appendLE(UInt64(bytes.count), bytes: 4)
+            default: out.append(0x63); out.appendLE(UInt64(bytes.count), bytes: 4)
             }
             out.append(bytes)
         case .data(let v):
@@ -145,16 +146,19 @@ public indirect enum OPACK: Equatable, Sendable {
             case 0x01: return .bool(true)
             case 0x02: return .bool(false)
             case 0x04: return .null
+            case 0x07: return .int(UInt64(bitPattern: -1))
             case 0x08...0x2F: return .int(UInt64(tag - 8))
             case 0x05:
                 let b = Array(try take(16))
                 value = .uuid(b.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) })
             case 0x06: value = .int(try takeLE(8))  // absolute time, kept raw
-            case 0x30...0x33: value = .int(try takeLE(1 << Int(tag & 0xF)))
+            case 0x30...0x33:
+                let size = 1 << Int(tag & 0xF), unused = 64 - 8 * size
+                value = .int(UInt64(bitPattern: Int64(bitPattern: try takeLE(size) << unused) >> unused))
             case 0x35: value = .double(Double(Float(bitPattern: UInt32(try takeLE(4)))))
             case 0x36: value = .double(Double(bitPattern: try takeLE(8)))
             case 0x40...0x60: value = try takeString(UInt64(tag - 0x40))
-            case 0x61...0x64: value = try takeString(takeLE(Int(tag & 0xF)))
+            case 0x61...0x64: value = try takeString(takeLE(1 << (Int(tag & 0xF) - 1)))
             case 0x70...0x90: value = .data(Data(try take(Int(tag - 0x70))))
             case 0x91...0x94:
                 let length = try takeLE(1 << (Int(tag & 0xF) - 1))

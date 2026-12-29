@@ -38,6 +38,9 @@ public final class FakeAppleTV: @unchecked Sendable {
         public var awake = true
         public var clientName: String?
         public var nowPlaying: NowPlaying?
+        /// Finished Siri requests, as the Opus packets that arrived for each.
+        public var siriRequests: [[Data]] = []
+        public var loudest = 0.0
         /// AirPlay sessions that got as far as asking for updates.
         public var airPlaySessions = 0
         public var artworkRequests = 0
@@ -214,6 +217,8 @@ private final class Client {
     var codec = FrameCodec()
     var encrypted = false
     var held: Set<UInt64> = []
+    /// What Siri has heard so far, while it's listening.
+    var voice: [Data]?
 
     // Pairing state
     let salt = SymmetricKey(size: .bits128).bytes
@@ -373,6 +378,18 @@ private final class Client {
         case "FetchLaunchableApplicationsEvent":
             reply(["com.apple.TVWatchList": "TV", "com.apple.TVMusic": "Music", "com.apple.TVSettings": "Settings",
                    "com.netflix.Netflix": "Netflix", "com.google.ios.youtube": "YouTube"])
+        case "_siriStart":
+            guard message["_pttEligible"] == .bool(true) else { return refuse("not push to talk") }
+            voice = []
+            tv.note("siri listens")
+            reply([:])
+        case "_siA": hear(content)
+        case "_siriStop":
+            guard let heard = voice else { return refuse("Siri isn't listening") }
+            voice = nil
+            tv.state.siriRequests.append(heard)
+            tv.note("siri answers after \(heard.count) packets")
+            reply([:])
         case "_launchApp":
             tv.state.launched = content["_bundleID"]?.stringValue
             tv.note("launch \(tv.state.launched ?? "?")")
@@ -385,6 +402,18 @@ private final class Client {
             tv.note("text: \(tv.state.text ?? "-")")
         default: refuse("No request handler")
         }
+    }
+
+    /// Takes voice packets apart by the sizes and offsets listed with them.
+    private func hear(_ content: OPACK) {
+        func value(_ dict: OPACK, _ key: UInt64) -> OPACK? { dict.entries?.first { $0.key == .int(key) }?.value }
+        guard voice != nil, let data = value(content, 3)?.dataValue, let level = value(content, 4)?.doubleValue,
+              case .array(let layout)? = value(content, 5) else { return tv.note("unexpected voice") }
+        for entry in layout {
+            guard let size = value(entry, 1)?.intValue, let offset = value(entry, 2)?.intValue, offset + size <= data.count else { return tv.note("bad voice packet") }
+            voice?.append(Data(data.dropFirst(Int(offset)).prefix(Int(size))))
+        }
+        tv.state.loudest = max(tv.state.loudest, level)
     }
 
     private func button(_ content: OPACK, reply: () -> Void, refuse: (String) -> Void) {

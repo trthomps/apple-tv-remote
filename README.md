@@ -29,23 +29,24 @@ The build signs with the first Developer ID or Apple Development certificate in 
 | Home (TV button) | Hold for the TV's Control Center | H |
 | Play/pause | | Space |
 | Volume, mute | | + and −, M |
+| Siri | Hold the microphone button while you talk | Hold S |
 | Close the remote | Click elsewhere (except during setup), or the menu bar icon | ⌘W |
 
 - What's playing appears under the touchpad: title, show or artist, artwork and position, as far as the app on the TV provides them.
+- Siri answers on the TV. The first time, macOS asks whether TV Remote may use the microphone. It listens only while you hold the button, and what you say goes to the TV, which handles it like anything said into its own remote.
 - When a text field is focused on the TV, a field appears in the remote and what you type goes straight to the TV. Passwords are hidden as you type.
 - The grid button lists the TV's apps. The power button sleeps and wakes it.
 - **⋯** (or right-clicking the menu bar icon) has Keep Open, Open at Login and Forget.
 
 ## Limitations
 
-- **No Siri.** Voice needs an audio stream this app doesn't implement.
 - **If the TV refuses AirPlay**, for example because access is restricted in its settings, only the title and play state show. The Companion protocol has little else.
 - **Mute works only when the Apple TV can set the volume itself**, such as with HomePods or AirPods. It's done by setting the volume to zero. With HDMI-CEC or infrared there are only volume steps.
 - Apple doesn't document the protocol, so a tvOS update could break it.
 
 ## How it works
 
-`Sources/CompanionKit` is a dependency-free Swift implementation of Apple's Companion protocol: OPACK serialization, HomeKit-style pairing (SRP, Ed25519, X25519) and ChaCha20-Poly1305 framing. What's playing comes from MediaRemote messages inside a remote-control-only AirPlay session with the same TV, which accepts the same pairing. Artwork comes from the TV too, so the app never contacts the internet. The protocol details come from the reverse-engineering work in [pyatv](https://github.com/postlund/pyatv).
+`Sources/CompanionKit` is a dependency-free Swift implementation of Apple's Companion protocol: OPACK serialization, HomeKit-style pairing (SRP, Ed25519, X25519) and ChaCha20-Poly1305 framing. What's playing comes from MediaRemote messages inside a remote-control-only AirPlay session with the same TV, which accepts the same pairing. Artwork comes from the TV too, so the app never contacts the internet. Speech for Siri goes over the Companion connection as Opus packets; that part was worked out from Apple's own frameworks. The protocol details come from the reverse-engineering work in [pyatv](https://github.com/postlund/pyatv).
 
 ```sh
 make test       # unit tests, plus pairing and control against a fake Apple TV on loopback

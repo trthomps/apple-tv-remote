@@ -33,6 +33,7 @@ iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 
 codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" \
   --entitlements Controls/Controls.entitlements "$APP/Contents/PlugIns/TVRemoteControls.appex"
-codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" "$APP"
+codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" \
+  --entitlements App/App.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
 echo "Built $APP"

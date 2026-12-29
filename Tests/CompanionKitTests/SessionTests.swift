@@ -73,6 +73,37 @@ final class SessionTests: XCTestCase {
         remote.close()
     }
 
+    func testSiri() async throws {
+        let remote = try await connect(pair())
+        try await remote.startSiri()
+        // More packets than a short OPACK array holds, and sizes of every encoded length.
+        let packets = (0..<40).map { Data(repeating: UInt8($0), count: 1 + $0 * 9) }
+        remote.sendVoice(VoiceChunk(packets: Array(packets[..<30]), level: 0.25))
+        remote.sendVoice(VoiceChunk(packets: [], level: 1))
+        remote.sendVoice(VoiceChunk(packets: Array(packets[30...]), level: 0.125))
+        remote.stopSiri()
+        try await eventually("Siri to answer") { self.tv.snapshot.siriRequests.count == 1 }
+        XCTAssertEqual(tv.snapshot.siriRequests, [packets])
+        XCTAssertEqual(tv.snapshot.loudest, 0.25)
+
+        // Again, on the same connection.
+        try await remote.startSiri()
+        remote.stopSiri()
+        try await eventually("a second request") { self.tv.snapshot.siriRequests.count == 2 }
+        XCTAssertEqual(tv.snapshot.siriRequests.last, [])
+        remote.close()
+    }
+
+    func testSiriThatDoesNotAnswer() async throws {
+        let remote = try await connect(pair())
+        tv.ignore(["_siriStart"])
+        await expectError(.timedOut) { try await remote.startSiri(timeout: 0.2) }
+        remote.stopSiri()  // refused, which nobody waits for
+        try await remote.tap(.select)
+        XCTAssertEqual(tv.snapshot.buttons, ["select"])
+        remote.close()
+    }
+
     func testTyping() async throws {
         let remote = try await connect(pair())
         remote.replaceText("", with: "ignored: nothing is focused")

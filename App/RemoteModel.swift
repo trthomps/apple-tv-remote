@@ -33,6 +33,8 @@ final class RemoteModel {
     /// Mirrors the text field focused on the TV.
     var text = "" { didSet { if text != oldValue, !applyingRemoteText { connection?.replaceText(oldValue, with: text) } } }
 
+    let siri = Debug.tourFolder == nil ? Siri() : Siri(source: ToneSource(), needsPermission: false)
+
     @ObservationIgnored private var applyingRemoteText = false
     @ObservationIgnored private var connection: RemoteConnection?
     @ObservationIgnored private var pairing: PairingAttempt?
@@ -60,9 +62,10 @@ final class RemoteModel {
 
     private var macName: String { Host.current().localizedName ?? "Mac" }
 
-    /// Searching or pairing, when leaving the remote for a moment shouldn't dismiss it.
+    /// Searching, pairing or answering macOS, when leaving the remote for a moment shouldn't dismiss it.
     var isSettingUp: Bool {
-        switch phase {
+        if siri.isAskingPermission { return true }
+        return switch phase {
         case .searching, .unpaired, .startingPairing, .enteringPIN, .checkingPIN: true
         case .connecting, .connected, .failed: false
         }
@@ -224,6 +227,7 @@ final class RemoteModel {
 
     private func resetSession() {
         connection = nil
+        siri.cancel()
         held = []
         setNowPlaying(nil)
         keyboardActive = false
@@ -357,17 +361,21 @@ final class RemoteModel {
     func press(_ button: RemoteButton) {
         guard let connection, held.insert(button).inserted else { return }
         noteUse(of: button)
+        if button == .siri { return siri.press(connection) }
         connection.button(button, down: true)
     }
 
     func release(_ button: RemoteButton) {
         guard held.remove(button) != nil else { return }
+        if button == .siri { return siri.release() }
         connection?.button(button, down: false)
     }
 
     func releaseAll() { held.forEach(release) }
 
     func tap(_ button: RemoteButton) {
+        // Without a way to hold it, one activation starts talking and the next ends it.
+        if button == .siri { return held.contains(.siri) ? release(.siri) : press(.siri) }
         noteUse(of: button)
         perform { try await $0.tap(button) }
     }

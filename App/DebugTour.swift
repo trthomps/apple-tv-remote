@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CompanionKit
 
 /// Walks the real panel through every state against fake-apple-tv, sending it key and mouse events
@@ -81,11 +82,38 @@ struct DebugTour {
         tellTV("!show")
         await wait("show") { model.nowPlaying?.title == "The Lighthouse" && model.nowPlaying?.appName != nil && model.artwork != nil }
         snapshot("9-show")
+        // Too short to say anything, so the TV shouldn't notice.
+        let siriButton = NSPoint(x: window.frame.width / 2, y: 36)
+        click(siriButton)
+        await wait("a hint about holding") { model.siri.notice == .holdToTalk && !model.siri.isListening }
+        snapshot("12-siri-hint")
+        // Straight after a click, which mustn't cut this one short.
+        key(1, .keyDown, characters: "s")
+        await pause(0.9)
+        guard model.siri.isListening, model.siri.level > 0.1 else { return fail("Siri to hear something") }
+        snapshot("13-siri")
+        key(1, .keyUp, characters: "s")
+        await wait("the request to end") { !model.siri.isListening }
+        mouse(.leftMouseDown, siriButton)
+        await pause(0.8)
+        mouse(.leftMouseUp, siriButton)
+        await wait("the second request to end") { !model.siri.isListening && model.siri.notice == nil }
+        // Losing the TV in the middle of a request, which can then be made again.
+        mouse(.leftMouseDown, siriButton)
+        await pause(0.6)
+        tellTV("!drop")
+        await wait("the lost request to end") { !model.siri.isListening }
+        mouse(.leftMouseUp, siriButton)
+        await wait("the TV to come back") { model.phase == .connected && model.artwork != nil }
+        model.tap(.siri)
+        await pause(0.6)
+        model.tap(.siri)
+        await wait("the last request to end") { !model.siri.isListening && model.siri.notice == nil }
         key(49)
         await wait("pause") { model.nowPlaying?.isPlaying == false }
         snapshot("10-paused")
         // A button that's down when playback changes must still be let go.
-        let playButton = NSPoint(x: 93, y: window.frame.height - 386)
+        let playButton = NSPoint(x: 93, y: window.frame.height - 366)
         mouse(.leftMouseDown, playButton)
         await pause(0.2)
         tellTV("!song")
@@ -137,9 +165,9 @@ struct DebugTour {
         key(code, .keyUp)
     }
 
-    private func key(_ code: UInt16, _ type: NSEvent.EventType, _ modifiers: NSEvent.ModifierFlags = []) {
+    private func key(_ code: UInt16, _ type: NSEvent.EventType, _ modifiers: NSEvent.ModifierFlags = [], characters: String = " ") {
         NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
-                         windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+                         windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
                          isARepeat: false, keyCode: code).map { NSApp.postEvent($0, atStart: false) }
     }
 
@@ -155,5 +183,36 @@ struct DebugTour {
         guard let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: bitmap)
         try? bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name).png"))
+    }
+}
+
+/// Stands in for the microphone: a tone that lasts as long as the button is held.
+final class ToneSource: VoiceSource, @unchecked Sendable {
+    private let queue = DispatchQueue(label: "tone")
+    private var timer: DispatchSourceTimer?
+    private var output: AsyncStream<VoiceChunk>.Continuation?
+
+    func start(_ output: AsyncStream<VoiceChunk>.Continuation) {
+        queue.sync {
+            self.output = output
+            let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+            guard let encoder = VoiceEncoder(from: format), let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800) else { return }
+            buffer.frameLength = 4800
+            for frame in 0..<4800 { buffer.floatChannelData![0][frame] = 0.2 * Float(sin(2 * .pi * 440 * Double(frame) / 48000)) }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+            timer.setEventHandler { encoder.encode(buffer).map { _ = output.yield($0) } }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            timer?.cancel()
+            timer = nil
+            output?.finish()
+            output = nil
+        }
     }
 }

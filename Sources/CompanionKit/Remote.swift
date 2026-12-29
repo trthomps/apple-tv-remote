@@ -171,6 +171,39 @@ public final class RemoteConnection: @unchecked Sendable {
 
     public func launch(_ app: TVApp) async throws { try await request("_launchApp", ["_bundleID": .string(app.id)]) }
 
+    // MARK: Siri
+
+    /// Brings up Siri on the TV, listening. Returns once it's ready for `sendVoice`.
+    public func startSiri(timeout: TimeInterval = 4) async throws {
+        _ = try await session.exchange(.encrypted, Self.siri("_siriStart"), timeout: timeout)
+    }
+
+    public func sendVoice(_ chunk: VoiceChunk) {
+        if !chunk.packets.isEmpty { session.post(Self.voiceEvent(chunk)) }
+    }
+
+    package static func voiceEvent(_ chunk: VoiceChunk) -> OPACK {
+        var offset = 0
+        let layout = chunk.packets.map { packet -> OPACK in
+            defer { offset += packet.count }
+            return .dict([.init(1, .int(UInt64(packet.count))), .init(2, .int(UInt64(offset)))])
+        }
+        return message("_siA", type: 1, .dict([
+            .init(3, .data(chunk.packets.reduce(Data(), +))), .init(4, .double(chunk.level)), .init(5, .array(layout)),
+        ]))
+    }
+
+    /// The request is complete, so Siri answers it.
+    public func stopSiri() { session.post(Self.siri("_siriStop")) }
+
+    private static func siri(_ name: String) -> OPACK {
+        var message = message(name, type: 2, [:])
+        // Push to talk, rather than "Hey Siri".
+        message.set("_pttEligible", true)
+        message.set("_isVT", false)
+        return message
+    }
+
     // MARK: Keyboard
 
     /// Updates the focused text field from `old` to `new`. Does nothing if no field is focused.
