@@ -27,7 +27,7 @@ struct RemoteView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Menu {
                 ForEach(model.devices) { device in
                     Toggle(device.name, isOn: Binding(get: { device.id == model.selected?.id }, set: { _ in model.select(device) }))
@@ -43,28 +43,29 @@ struct RemoteView: View {
             .fixedSize(horizontal: false, vertical: true)
             .disabled(model.devices.isEmpty)
 
-            Spacer(minLength: 0)
-            HStack(spacing: 22) {
+            Spacer(minLength: 8)
+            // As far apart as they can be while names like "Bedroom Apple TV" fit.
+            HStack(spacing: 12) {
                 if model.phase == .connected {
                     Menu {
                         ForEach(model.apps) { app in Button(app.name) { model.launch(app) } }
-                    } label: { Image(systemName: "square.grid.2x2.fill").fingerSizedLabel() }
+                    } label: { Image(systemName: "square.grid.2x2.fill").fingerSizedLabel(width: 6) }
                         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                        .fingerSizedButton()
+                        .fingerSizedButton(width: 6)
                         .disabled(model.apps.isEmpty)
                         .help("Open an app")
                         .accessibilityLabel("Apps")
                     Button(action: model.togglePower) {
-                        Image(systemName: "power").foregroundStyle(model.isAwake == true ? .green : Color.secondary).fingerSizedLabel()
+                        Image(systemName: "power").foregroundStyle(model.isAwake == true ? .green : Color.secondary).fingerSizedLabel(width: 6)
                     }
                     .buttonStyle(.plain)
-                    .fingerSizedButton()
+                    .fingerSizedButton(width: 6)
                     .help(model.isAwake == true ? "Sleep" : "Wake")
                     .accessibilityLabel(model.isAwake == true ? "Put Apple TV to sleep" : "Wake Apple TV")
                 }
-                Button(action: openMenu) { Image(systemName: "ellipsis").fingerSizedLabel() }
+                Button(action: openMenu) { Image(systemName: "ellipsis").fingerSizedLabel(width: 6) }
                     .buttonStyle(.plain)
-                    .fingerSizedButton()
+                    .fingerSizedButton(width: 6)
                     .help("Options")
                     .accessibilityLabel("Options")
             }
@@ -83,12 +84,12 @@ struct RemoteView: View {
 
 private extension View {
     /// Makes a button with a small symbol easy to hit with a finger. For its label; the button itself
-    /// needs `fingerSizedButton`, or it would take up more room.
-    func fingerSizedLabel() -> some View {
-        frame(minWidth: 14, minHeight: 14).padding(11).contentShape(.rect)
+    /// needs `fingerSizedButton`, or it would take up more room. `width` is how much to add on each side.
+    func fingerSizedLabel(width: CGFloat = 11) -> some View {
+        frame(minWidth: 14, minHeight: 14).padding(.vertical, 11).padding(.horizontal, width).contentShape(.rect)
     }
 
-    func fingerSizedButton() -> some View { padding(-11) }
+    func fingerSizedButton(width: CGFloat = 11) -> some View { padding(.vertical, -11).padding(.horizontal, -width) }
 }
 
 // MARK: - Remote

@@ -3,7 +3,7 @@ import AVFoundation
 import CompanionKit
 
 /// Walks the real panel through every state against fake-apple-tv, sending it key and mouse events
-/// and saving pictures. With TVREMOTE_DEBUG_FINGER, the mouse goes through the code for touch screens.
+/// and saving pictures. With TVREMOTE_DEBUG_FINGER, the right mouse button plays a finger on a touch screen.
 /// Runs only when TVREMOTE_DEBUG_TOUR names a folder (see scripts/ui-tour.sh).
 @MainActor
 struct DebugTour {
@@ -42,19 +42,20 @@ struct DebugTour {
         // The touchpad sits below the 16-point padding and the header.
         let pad = NSRect(x: 16, y: window.frame.height - 190, width: 232, height: 130)
         let center = NSPoint(x: pad.midX, y: pad.midY)
-        click(center)
-        click(NSPoint(x: pad.maxX - 8, y: pad.midY))
+        tap(center)
+        tap(NSPoint(x: pad.maxX - 8, y: pad.midY))
         await pause(0.3)
-        mouse(.leftMouseDown, NSPoint(x: pad.minX + 60, y: pad.midY))
-        for step in 1...5 { mouse(.leftMouseDragged, NSPoint(x: pad.minX + 60 + CGFloat(step) * 20, y: pad.midY)) }
+        touch(.leftMouseDown, NSPoint(x: pad.minX + 60, y: pad.midY))
+        for step in 1...5 { touch(.leftMouseDragged, NSPoint(x: pad.minX + 60 + CGFloat(step) * 20, y: pad.midY)) }
         await pause(0.1)
         snapshot("5-swiping")
-        mouse(.leftMouseUp, NSPoint(x: pad.minX + 160, y: pad.midY))
+        touch(.leftMouseUp, NSPoint(x: pad.minX + 160, y: pad.midY))
         await pause(0.2)
-        mouse(.leftMouseDown, NSPoint(x: pad.midX, y: pad.midY))
+        touch(.leftMouseDown, NSPoint(x: pad.midX, y: pad.midY))
         await pause(0.7)
-        mouse(.leftMouseUp, NSPoint(x: pad.midX, y: pad.midY))
+        touch(.leftMouseUp, NSPoint(x: pad.midX, y: pad.midY))
         await pause(0.2)
+        if FingerRecognizer.isRightButton { await fingerAndMouse(on: pad) }
         key(46, .keyDown, characters: "m")
         key(46, .keyUp, characters: "m")
         await pause(0.2)
@@ -89,7 +90,7 @@ struct DebugTour {
         await pause(0.2)
         // Too short to say anything, so the TV shouldn't notice.
         let siriButton = NSPoint(x: window.frame.width / 2, y: 36)
-        click(siriButton)
+        tap(siriButton)
         await wait("a hint about holding") { model.siri.notice == .holdToTalk && !model.siri.isListening }
         snapshot("12-siri-hint")
         // Straight after a click, which mustn't cut this one short.
@@ -101,17 +102,17 @@ struct DebugTour {
         await wait("the request to end") { !model.siri.isListening }
         // Slipping off the button doesn't end the request, or move the window.
         let frame = window.frame
-        mouse(.leftMouseDown, siriButton)
+        touch(.leftMouseDown, siriButton)
         await pause(0.5)
-        for step in 1...10 { mouse(.leftMouseDragged, NSPoint(x: siriButton.x + CGFloat(step * 8), y: siriButton.y + CGFloat(step * 8))) }
+        for step in 1...10 { touch(.leftMouseDragged, NSPoint(x: siriButton.x + CGFloat(step * 8), y: siriButton.y + CGFloat(step * 8))) }
         await pause(0.4)
         guard model.siri.isListening, window.frame == frame else { return fail("Siri to keep listening") }
         // Pressed again while the last request is still ending.
-        mouse(.leftMouseUp, NSPoint(x: siriButton.x + 80, y: siriButton.y + 80))
-        mouse(.leftMouseDown, siriButton)
+        touch(.leftMouseUp, NSPoint(x: siriButton.x + 80, y: siriButton.y + 80))
+        touch(.leftMouseDown, siriButton)
         await pause(0.8)
         guard model.siri.isListening else { return fail("Siri to listen again") }
-        mouse(.leftMouseUp, siriButton)
+        touch(.leftMouseUp, siriButton)
         await wait("the third request to end") { !model.siri.isActive && model.siri.notice == nil }
         // Without a microphone the TV isn't bothered, and the next try isn't mistaken for letting go.
         ToneSource.isSilent = true
@@ -119,11 +120,11 @@ struct DebugTour {
         await wait("the missing microphone to be noticed") { model.siri.notice == .nothingHeard && !model.siri.isActive }
         ToneSource.isSilent = false
         // Losing the TV in the middle of a request, which can then be made again.
-        mouse(.leftMouseDown, siriButton)
+        touch(.leftMouseDown, siriButton)
         await pause(0.6)
         tellTV("!drop")
         await wait("the lost request to end") { !model.siri.isListening }
-        mouse(.leftMouseUp, siriButton)
+        touch(.leftMouseUp, siriButton)
         await wait("the TV to come back") { model.phase == .connected && model.artwork != nil }
         model.tap(.siri)
         await pause(0.6)
@@ -146,19 +147,41 @@ struct DebugTour {
         await wait("song again") { model.nowPlaying?.isPlaying == true && model.artwork != nil }
         snapshot("11-song")
         // The touchpad gets taller when this ends, which mustn't move a finger that's on it.
-        mouse(.leftMouseDown, NSPoint(x: pad.midX, y: pad.midY))
-        mouse(.leftMouseDragged, NSPoint(x: pad.midX, y: pad.midY - 10))
+        touch(.leftMouseDown, NSPoint(x: pad.midX, y: pad.midY))
+        touch(.leftMouseDragged, NSPoint(x: pad.midX, y: pad.midY - 10))
         await pause(0.1)
         tellTV("!stop")
         await wait("stop") { model.nowPlaying == nil && model.artwork == nil }
-        mouse(.leftMouseDragged, NSPoint(x: pad.midX, y: pad.midY - 10))
-        mouse(.leftMouseUp, NSPoint(x: pad.midX, y: pad.midY - 10))
+        touch(.leftMouseDragged, NSPoint(x: pad.midX, y: pad.midY - 10))
+        touch(.leftMouseUp, NSPoint(x: pad.midX, y: pad.midY - 10))
         await pause(0.1)
-        click(NSPoint(x: window.frame.width - 16 - 14 - 22 - 7 - 14, y: window.frame.height - 27 - 14))
+        click(NSPoint(x: window.frame.width - 16 - 14 - 12 - 7 - 10, y: window.frame.height - 27 - 14))
         await wait("sleep") { model.isAwake == false }
         snapshot("7-asleep")
         print("TOUR: done")
         NSApp.terminate(nil)
+    }
+
+    /// A finger landing while the mouse or trackpad is in the middle of something.
+    private func fingerAndMouse(on pad: NSRect) async {
+        func find(_ view: NSView?) -> TouchSurfaceView? {
+            view as? TouchSurfaceView ?? view?.subviews.lazy.compactMap { find($0) }.first
+        }
+        guard let surface = find(window.contentView) else { return fail("the touchpad") }
+        for phase in [CGScrollPhase.began, .changed] {
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 20, wheel3: 0) else { return }
+            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+            NSEvent(cgEvent: event).map(surface.scrollWheel)
+        }
+        tap(NSPoint(x: pad.midX, y: pad.maxY - 8))
+        // As if macOS sent a click for the same tap.
+        click(NSPoint(x: pad.minX + 8, y: pad.midY))
+        await pause(0.5)
+        mouse(.leftMouseDown, NSPoint(x: pad.midX, y: pad.midY))
+        await pause(0.6)
+        tap(NSPoint(x: pad.maxX - 8, y: pad.midY))
+        mouse(.leftMouseUp, NSPoint(x: pad.midX, y: pad.midY))
+        await pause(0.5)
     }
 
     private func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
@@ -194,6 +217,15 @@ struct DebugTour {
     }
 
     private func click(_ point: NSPoint) { mouse(.leftMouseDown, point); mouse(.leftMouseUp, point) }
+
+    private func tap(_ point: NSPoint) { touch(.leftMouseDown, point); touch(.leftMouseUp, point) }
+
+    /// For the touchpad and the Siri button, which have code of their own for fingers.
+    private func touch(_ type: NSEvent.EventType, _ point: NSPoint) {
+        let finger: [NSEvent.EventType: NSEvent.EventType] =
+            [.leftMouseDown: .rightMouseDown, .leftMouseDragged: .rightMouseDragged, .leftMouseUp: .rightMouseUp]
+        mouse(FingerRecognizer.isRightButton ? finger[type] ?? type : type, point)
+    }
 
     private func mouse(_ type: NSEvent.EventType, _ point: NSPoint) {
         NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

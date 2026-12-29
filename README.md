@@ -44,6 +44,7 @@ The build signs with the first Developer ID or Apple Development certificate in 
 - **If the TV refuses AirPlay**, for example because access is restricted in its settings, only the title and play state show. The Companion protocol has little else.
 - **Mute may need a recent tvOS.** It uses the button number in Apple's current software, which older versions may take for Page Up.
 - **The remote can't tell whether the sound is muted**, and with HDMI-CEC the TV set or receiver decides what Mute does. On some, only volume up or down brings the sound back. An Apple TV that controls the volume by infrared can't change it for this app, because only its own remote sends infrared.
+- **Touch screens are untested.** The code follows Apple's documentation, but nobody has tried it with a real finger yet.
 - Apple doesn't document the protocol, so a tvOS update could break it.
 
 ## How it works

@@ -25,22 +25,41 @@ struct TouchSurface: NSViewRepresentable {
 
 /// Follows a finger on a touch screen from the moment it lands. Without one, macOS turns touches into mouse
 /// events for the view, where a swipe is a scroll and holding still is a right-click.
-final class FingerRecognizer: NSPressGestureRecognizer {
-    /// The UI tour can't make touches, so it has the mouse play the finger.
-    static let isMouse = ProcessInfo.processInfo.environment["TVREMOTE_DEBUG_FINGER"] != nil
+final class FingerRecognizer: NSPressGestureRecognizer, NSGestureRecognizerDelegate {
+    /// The UI tour can't make touches, so it has the right mouse button play the finger.
+    static let isRightButton = ProcessInfo.processInfo.environment["TVREMOTE_DEBUG_FINGER"] != nil
+
+    private var landedAt = -Double.infinity
+    private var liftedAt = -Double.infinity
+    private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     override init(target: Any?, action: Selector?) {
         super.init(target: target, action: action)
         allowedTouchTypes = .direct
-        buttonMask = Self.isMouse ? 1 : 0  // 0 leaves the mouse to the view's own methods
+        buttonMask = Self.isRightButton ? 2 : 0  // 0 leaves the mouse to the view's own methods
         minimumPressDuration = 0
         allowableMovement = .greatestFiniteMagnitude
+        delegate = self
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    /// Whether the view should ignore the mouse and trackpad.
-    var hasControl: Bool { Self.isMouse || state == .began || state == .changed }
+    var isDown: Bool { state == .began || state == .changed }
+
+    /// Whether the view should ignore the mouse button. In case macOS sends a click for the same tap, that
+    /// includes the moment after the finger lifts.
+    var hasControl: Bool { isDown || now - liftedAt < 0.3 }
+
+    /// To be called when the gesture ends.
+    func lifted() { liftedAt = now }
+
+    /// Only follows the first finger. Another one could make the position jump.
+    func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer, shouldReceive touch: NSTouch) -> Bool {
+        // Two fingers may land before the first one has changed the state.
+        guard !isDown, now - landedAt > 0.05 else { return false }
+        landedAt = now
+        return true
+    }
 }
 
 final class TouchSurfaceView: NSView {
@@ -49,6 +68,7 @@ final class TouchSurfaceView: NSView {
 
     private enum Gesture { case idle, pressed(at: CGPoint), dragging, holding }
     private var gesture = Gesture.idle
+    private var lastPoint = CGPoint.zero
     /// How far to move before it's a drag. Fingers are less steady than pointers.
     private var slop: CGFloat = 5
     private lazy var finger = FingerRecognizer(target: self, action: #selector(fingerChanged))
@@ -107,15 +127,20 @@ final class TouchSurfaceView: NSView {
         switch finger.state {
         case .began: begin(at: point, slop: 8)
         case .changed: move(to: point)
-        case .ended: end(at: point)
-        case .cancelled, .failed: end(at: point, cancelled: true)
+        case .ended, .cancelled, .failed:
+            finger.lifted()
+            end(at: point, cancelled: finger.state != .ended)
         default: break
         }
     }
 
     private func begin(at point: CGPoint, slop: CGFloat) {
         window?.makeFirstResponder(nil)
-        holdTimer?.invalidate()
+        // A finger can land in the middle of something the mouse or trackpad is doing, which won't get to finish it.
+        end(at: lastPoint, cancelled: true)
+        swipe?.end().forEach { model?.touch($0.phase, $0.point) }
+        swipe = nil
+        lastPoint = point
         self.slop = slop
         gesture = .pressed(at: point)
         gestureSize = bounds.size
@@ -130,6 +155,7 @@ final class TouchSurfaceView: NSView {
     }
 
     private func move(to point: CGPoint) {
+        lastPoint = point
         if case .pressed(let start) = gesture, hypot(point.x - start.x, point.y - start.y) > slop {
             holdTimer?.invalidate()
             gesture = .dragging
@@ -167,7 +193,7 @@ final class TouchSurfaceView: NSView {
     // MARK: Two-finger swipes and mouse wheels
 
     override func scrollWheel(with event: NSEvent) {
-        guard !finger.hasControl else { return }
+        guard !finger.isDown else { return }
         // Only trackpads and touch mice report phases. Wheels never do, however finely they scroll.
         guard !event.phase.isEmpty || !event.momentumPhase.isEmpty else { return wheel(event) }
         guard event.momentumPhase.isEmpty else { return }  // tvOS adds its own momentum
@@ -223,7 +249,9 @@ final class HoldSurfaceView: NSView {
     @objc private func fingerChanged() {
         switch finger.state {
         case .began: onChange?(true)
-        case .ended, .cancelled, .failed: onChange?(false)
+        case .ended, .cancelled, .failed:
+            finger.lifted()
+            onChange?(false)
         default: break
         }
     }
