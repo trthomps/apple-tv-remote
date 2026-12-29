@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Pull requests run code from strangers: nothing here may need a secret or write access.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make test
+
+  app:
+    name: App
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: brew install xcodegen
+      - name: Build the app and drive it against the pretend Apple TV
+        run: make ui-tour
+      - name: Let the app update itself from a local feed
+        run: make update-tour
+      - name: Keep the pictures and logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: tours
+          path: |
+            build/tour*/*.png
+            build/tour*/*.log
+            build/tour*/*.err
+            build/update/*.png
+            build/update/*.log
+            build/update/*.err
+          if-no-files-found: ignore

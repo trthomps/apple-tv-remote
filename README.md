@@ -76,9 +76,35 @@ make release    # publishes a new version; for the maintainer
 
 Everything except `make install`, `make dmg` and `make release` builds "TV Remote Dev", which has its own bundle ID, settings and pairings, so it never gets mixed up with the installed app.
 
+## Reporting issues
+
+[Open an issue](https://github.com/trthomps/apple-tv-remote/issues) for bugs and ideas. Look through the existing ones first. For a bug, please include:
+
+- what you did, what you expected and what happened instead
+- the version of TV Remote, from **Get Info** in Finder
+- your Apple TV model, and your tvOS and macOS versions
+- whether the iPhone's remote or the TV's own remote can do the same thing
+
+If the app doesn't find or reach your Apple TV, also say what this prints. It shows nothing on the TV. Change the path if the app is somewhere else:
+
+```sh
+"/Applications/TV Remote.app/Contents/MacOS/TVRemote" --probe
+```
+
+Issues are public, so take out the names of your devices and anything else you don't want to share. For a security problem, don't post the details. Open an issue that only asks for a private way to send them.
+
 ## Contributing
 
-Bug reports and pull requests are welcome, though this is a spare-time project and answers may take a while. Please say which Apple TV, tvOS and macOS versions you have, and run `make test` and `make ui-tour` before you send a change.
+Pull requests are welcome. This is a spare-time project, so answers may take a while. For anything bigger than a small fix, open an issue first, so that you don't spend time on something that won't fit.
+
+1. Fork the repository and make a branch. You need Xcode 26+ and [xcodegen](https://github.com/yonaskolb/XcodeGen), but no Apple TV and no Apple developer account: `make fake` runs a pretend Apple TV.
+2. Keep to one change per pull request, and add a test if it touches `Sources/CompanionKit`. If it adds or changes a control, add it to the tour in `App/DebugTour.swift`.
+3. Run `make test` and `make ui-tour`. The tour opens the remote and clicks through it for about a minute; leave the mouse and keyboard alone meanwhile.
+4. In the pull request, say what you changed and why, and whether you tried it with a real Apple TV.
+
+GitHub runs the same tests and `make update-tour` on every pull request. If you haven't contributed before, they start once the maintainer has approved the run. If the app's tests fail, the run has the pictures and logs to download.
+
+By contributing you agree that your change is released under the [MIT license](LICENSE).
 
 ## License
 
