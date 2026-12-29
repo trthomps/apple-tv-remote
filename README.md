@@ -1,6 +1,7 @@
 # TV Remote
 
 [![CI](https://github.com/trthomps/apple-tv-remote/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/trthomps/apple-tv-remote/actions/workflows/ci.yml)
+[![Latest version](https://img.shields.io/github/v/release/trthomps/apple-tv-remote?label=version)](https://github.com/trthomps/apple-tv-remote/releases/latest)
 
 The missing Apple TV remote for the Mac. It opens from Control Center or the menu bar, just like on iPhone.
 
